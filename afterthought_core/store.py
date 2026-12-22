@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS notes (
   state TEXT NOT NULL, held_reason TEXT NOT NULL DEFAULT '', created REAL NOT NULL, expires_at REAL,
   sent_at REAL, verdict TEXT NOT NULL DEFAULT '', verdict_reason TEXT NOT NULL DEFAULT '', verdict_at REAL);
 CREATE TABLE IF NOT EXISTS runs (
-  id INTEGER PRIMARY KEY, mode TEXT NOT NULL, started REAL NOT NULL, finished REAL,
+  id INTEGER PRIMARY KEY, mode TEXT NOT NULL, execution TEXT NOT NULL DEFAULT '', started REAL NOT NULL, finished REAL,
   summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS evidence (run_id INTEGER NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (run_id, ref));
 CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
@@ -66,16 +66,15 @@ class Store:
 
     # -- runs ---------------------------------------------------------------
 
-    def start_run(self, mode: str, seen: dict[str, int], now: float | None = None) -> int:
+    def start_run(self, mode: str, seen: dict[str, int], now: float | None = None, execution: str = "") -> int:
         return self.write(
-            "INSERT INTO runs (mode, started, seen) VALUES (?,?,?)", mode, now or time.time(), json.dumps(seen)
+            "INSERT INTO runs (mode, execution, started, seen) VALUES (?,?,?,?)",
+            mode, execution, now or time.time(), json.dumps(seen),
         )
 
-    def open_run(self, now: float | None = None, max_age: float = 3600) -> dict[str, Any] | None:
-        return self.one(
-            "SELECT * FROM runs WHERE finished IS NULL AND started>? ORDER BY id DESC LIMIT 1",
-            (now or time.time()) - max_age,
-        )
+    def open_run(self, execution: str) -> dict[str, Any] | None:
+        """The unfinished run of one cron execution. Two runs at once must not share their sources."""
+        return self.one("SELECT * FROM runs WHERE finished IS NULL AND execution=? ORDER BY id DESC LIMIT 1", execution)
 
     def finish_run(self, run_id: int, summary: str, considered: list[str], now: float | None = None) -> None:
         run = self.one("SELECT * FROM runs WHERE id=?", run_id)

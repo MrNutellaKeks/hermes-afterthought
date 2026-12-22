@@ -92,7 +92,7 @@ Your data: chat excerpts go to the model your cron jobs use, after Hermes' secre
 
 Everything it remembers is in `~/.hermes/plugin-data/afterthought/data.db`.
 
-**Cost.** Ticks without news are free. A run on the first installation used about 46,000 input and 11,000 output tokens. The daily look ahead and the idea run each add one Hindsight reflect call. To use a cheaper model, pin one on the job: `hermes cron edit <id> --model <model> --provider <provider>`.
+**Cost.** Ticks without news are free. The first runs on a real installation used about 50,000 input and 10,000 output tokens each, one thorough idea run twice that. The daily look ahead and the idea run each add one Hindsight reflect call. To use a cheaper model, pin one on the job: `hermes cron edit <id> --model <model> --provider <provider>`.
 
 ## Uninstall
 

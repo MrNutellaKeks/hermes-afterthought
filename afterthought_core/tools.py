@@ -20,6 +20,7 @@ ALLOWED = {
     "mobile_devices", "mobile_calendar_events", "mobile_reminders_list", "mobile_request_result",
 }
 MAX_LOOKUPS = 25
+LINK = re.compile(r"https?://\S+")
 SESSION_ID = re.compile(r'"session_id":\s*"([^"]+)"')
 
 
@@ -115,16 +116,22 @@ class Tools:
     def store(self) -> Store:
         return Store(settings.data_dir() / "data.db")
 
-    def in_run(self) -> bool:
+    def execution(self) -> str:
+        """The id of the afterthought run this code is part of, or "" anywhere else."""
         run = self.ctx.current_cron_execution()
-        return run is not None and run.job_name == JOB_THINK
+        return str(run.execution_id) if run is not None and run.job_name == JOB_THINK else ""
+
+    def add_evidence(self, refs: list[str]) -> None:
+        store = self.store()
+        if refs and (run := store.open_run(self.execution())):
+            store.add_evidence(run["id"], refs)
 
     def redact(self, text: str) -> str:
         return self.ctx.redact_text(text, force=True) if text else text
 
     def _run_handler(self, handler: Callable[[dict[str, Any]], Any]) -> Callable[..., str]:
         def call(args: dict[str, Any], **_: Any) -> str:
-            if not self.in_run():
+            if not self.execution():
                 return json.dumps({"error": "this tool only works inside a scheduled afterthought run"})
             try:
                 return json.dumps(handler(args or {}), ensure_ascii=False)
@@ -138,7 +145,8 @@ class Tools:
     def begin(self, args: dict[str, Any]) -> Any:
         cfg = settings.load()
         return brief.begin(
-            self.store(), settings.hermes_home() / "state.db", cfg, Hindsight.connect(cfg), time.time(), self.redact
+            self.store(), settings.hermes_home() / "state.db", cfg, Hindsight.connect(cfg), time.time(), self.redact,
+            self.execution(),
         )
 
     def memory(self, args: dict[str, Any]) -> Any:
@@ -146,16 +154,12 @@ class Tools:
         if memory is None:
             return {"error": "no Hindsight memory is set up here, use session_search"}
         found = memory.recall(str(args.get("query") or ""))
-        store = self.store()
-        if found and (run := store.open_run()):
-            store.add_evidence(run["id"], ["memory"])
+        self.add_evidence(["memory"] if found else [])
         return {"ref": "memory", "memories": [self.redact(m) for m in found]}
 
     def github(self, args: dict[str, Any]) -> Any:
         found = github.look(str(args.get("ref") or ""), settings.load().gh_config_dir)
-        store = self.store()
-        if "ref" in found and (run := store.open_run()):
-            store.add_evidence(run["id"], [found["ref"]])
+        self.add_evidence([found["ref"]] if "ref" in found else [])
         return found
 
     def thread(self, args: dict[str, Any]) -> Any:
@@ -186,14 +190,16 @@ class Tools:
 
     def note(self, args: dict[str, Any]) -> Any:
         store, cfg, now = self.store(), settings.load(), time.time()
-        run = store.open_run(now)
+        run = store.open_run(self.execution())
         if run is None:
             return {"error": "call afterthought_begin first"}
         source = str(args.get("source") or "").strip()
+        source = clean_url(source) if source.startswith("http") else source
+        text = LINK.sub(lambda m: "" if clean_url(m[0]) == source else m[0], str(args.get("text") or ""))
         draft = gate.Draft(
-            kind=str(args.get("kind") or ""), text=self.redact(str(args.get("text") or "").strip()),
+            kind=str(args.get("kind") or ""), text=self.redact(text.strip()), source=source,
             why_now=str(args.get("why_now") or "").strip(), topic=str(args.get("topic") or "").strip(),
-            source=clean_url(source) if source.startswith("http") else source, thread_id=args.get("thread_id"),
+            thread_id=args.get("thread_id"),
         )
         reason = gate.objection(store, draft, store.evidence(run["id"]), now)
         expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + gate.NOTE_TTL
@@ -207,7 +213,7 @@ class Tools:
 
     def done(self, args: dict[str, Any]) -> Any:
         store, now = self.store(), time.time()
-        run = store.open_run(now)
+        run = store.open_run(self.execution())
         if run is None:
             return {"error": "no run is open"}
         considered = [str(c) for c in args.get("considered") or []]
@@ -234,29 +240,28 @@ class Tools:
 
     def guard(self, tool_name: str = "", **_: Any) -> dict[str, str] | None:
         """A run may read and nothing else, whatever tools other plugins or MCP servers bring along."""
-        if not self.in_run() or tool_name.startswith("afterthought_") or tool_name.startswith("tool_"):
+        run = self.execution()
+        if not run or tool_name.startswith(("afterthought_", "tool_")):
             return None
         if tool_name not in ALLOWED and tool_name not in settings.load().extra_tools:
             return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
-        run = self.ctx.current_cron_execution().execution_id
-        self.lookups = {run: self.lookups.get(run, 0) + 1}  # one run at a time, older counts are dropped
+        self.lookups[run] = self.lookups.get(run, 0) + 1
         if self.lookups[run] > MAX_LOOKUPS:
             return {"action": "block", "message": "No lookups left in this run. Decide with what you have, then finish."}
         return None
 
     def observe(self, tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> None:
         """Remember what a run really opened: only that may back up a note."""
-        refs: set[str] = set()
-        if tool_name in ("web_extract", "session_search", "mobile_calendar_events", "mobile_reminders_list") and self.in_run():
-            text = str(result)
-            if tool_name == "web_extract":
-                refs = opened_urls(args, text)
-            elif tool_name == "session_search":
-                refs = {f"chat:{s}" for s in SESSION_ID.findall(text)}
-            else:
-                refs = {"calendar" if "calendar" in tool_name else "reminders"}
-        if refs and (run := (store := self.store()).open_run()):
-            store.add_evidence(run["id"], sorted(refs))
+        if not self.execution():
+            return
+        if tool_name == "web_extract":
+            self.add_evidence(sorted(opened_urls(args, str(result))))
+        elif tool_name == "session_search":
+            self.add_evidence(sorted({f"chat:{s}" for s in SESSION_ID.findall(str(result))}))
+        elif tool_name == "mobile_calendar_events":
+            self.add_evidence(["calendar"])
+        elif tool_name == "mobile_reminders_list":
+            self.add_evidence(["reminders"])
 
     def register(self) -> None:
         for schema, handler in (

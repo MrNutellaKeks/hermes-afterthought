@@ -339,6 +339,20 @@ class RunTest(Base):
         self.call("done", summary="one idea")
         self.assertEqual(self.store.get("idea_day"), settings.load().day(__import__("time").time()))
 
+    def test_two_runs_at_once_keep_their_sources_apart(self):
+        self.store.set("next_mode", "idea")
+        page = json.dumps({"results": [{"url": "https://a.example", "content": "text", "error": None}]})
+        note = dict(kind="idea", text="Do this: see https://a.example/ for how.", topic="t", why_now="released today",
+                    source="https://a.example")
+        self.call("begin")
+        self.tools.observe(tool_name="web_extract", args={}, result=page)
+        first, self.job = self.job, types.SimpleNamespace(job_name=JOB_THINK, execution_id="e2")
+        self.call("begin")
+        self.assertFalse(self.call("note", **note)["queued"], "the second run never opened it")
+        self.job = first
+        self.assertTrue(self.call("note", **note)["queued"])
+        self.assertEqual(self.store.notes(0)[0]["text"], "Do this: see  for how.")
+
     def test_a_run_can_only_read(self):
         self.assertIsNone(self.tools.guard(tool_name="web_search"))
         for name in ("terminal", "write_file", "mobile_reminder_create", "mcp__x__delete"):
