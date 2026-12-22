@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 from typing import Any
@@ -31,9 +32,17 @@ class JobError(RuntimeError):
     pass
 
 
-def _cron(ctx: Any, **args: Any) -> dict[str, Any]:
+def _dispatch(ctx: Any, args: dict[str, Any]) -> dict[str, Any]:
     reply = ctx.dispatch_tool("cronjob_manage", args)
-    data = json.loads(reply) if isinstance(reply, str) else reply
+    return json.loads(reply) if isinstance(reply, str) else reply
+
+
+def _cron(ctx: Any, **args: Any) -> dict[str, Any]:
+    data = _dispatch(ctx, args)
+    if "Unknown tool" in str(data.get("error")):
+        # `hermes afterthought` runs outside the gateway, where Hermes has not loaded its own tools.
+        importlib.import_module("tools.cronjob_tools")
+        data = _dispatch(ctx, args)
     if not isinstance(data, dict) or data.get("error") or data.get("success") is False:
         raise JobError(str((data or {}).get("error") or data))
     return data
