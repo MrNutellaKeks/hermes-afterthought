@@ -1,0 +1,35 @@
+name: afterthought
+version: 0.1.0
+manifest_version: 2
+api_version: 1
+description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches one idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
+author: MrNutellaKeks
+license: MIT
+homepage: https://github.com/MrNutellaKeks/hermes-afterthought
+requires_hermes: ">=1.0.0"
+tags: [proactive, memory, hindsight, automation]
+provides_tools:
+  - afterthought_begin
+  - afterthought_memory
+  - afterthought_github
+  - afterthought_thread
+  - afterthought_note
+  - afterthought_done
+  - afterthought_reply
+provides_hooks:
+  - pre_tool_call
+  - post_tool_call
+config_schema:
+  notes_per_day: {type: int, default: 3, label: Notes per day, description: "Most notes sent in one day, ideas included."}
+  gap_minutes: {type: int, default: 90, label: Minutes between notes, description: "Shortest time between two notes."}
+  quiet_start: {type: str, default: "22:00", label: Quiet hours start, description: "HH:MM. Nothing is sent and nothing runs in quiet hours."}
+  quiet_end: {type: str, default: "08:00", label: Quiet hours end, description: "HH:MM."}
+  idea_hour: {type: int, default: 15, label: Idea hour, description: "Hour (0-23) from which the daily idea run may start. -1 turns ideas off."}
+  runs_per_day: {type: int, default: 12, label: Runs per day, description: "Most model runs in one day."}
+  settle_minutes: {type: int, default: 20, label: Settle minutes, description: "A chat counts as finished after this many quiet minutes."}
+  timezone: {type: str, default: "", label: Time zone, description: "IANA name. Empty uses the Hermes time zone."}
+  skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: Skipped session sources, description: "Session sources that are never read."}
+  hindsight_url: {type: str, default: "", label: Hindsight URL, description: "Empty uses the URL of the Hindsight memory plugin."}
+  hindsight_bank: {type: str, default: "", label: Hindsight bank, description: "Empty uses the bank of the Hindsight memory plugin."}
+  gh_config_dir: {type: str, default: "", label: GitHub CLI config folder, description: "Only needed when gh is signed in with a non-default GH_CONFIG_DIR."}
+  extra_tools: {type: list, default: [], label: Extra allowed tools, description: "More tool names a run may call. Only add tools that read."}

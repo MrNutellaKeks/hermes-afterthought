@@ -1,0 +1,152 @@
+"""/afterthought in a chat and `hermes afterthought` in a terminal. Same words, same answers."""
+
+from __future__ import annotations
+
+import json
+import time
+from typing import Any
+
+from . import JOB_SPEAK, JOB_THINK, gate, jobs, settings
+from .store import VERDICTS, Store
+
+HELP = """/afterthought             what it is doing
+/afterthought setup [to]  start, and send notes to this chat (or to, e.g. telegram:12345)
+/afterthought why         the last runs, and what was held back
+/afterthought threads     what it keeps an eye on
+/afterthought now [idea]  run right away
+/afterthought off | on    pause and resume
+/afterthought mute <topic> | unmute <topic>
+/afterthought <number> used | known | outdated | stop
+/afterthought remove      delete its jobs"""
+
+
+class Commands:
+    def __init__(self, ctx: Any):
+        self.ctx = ctx
+
+    def store(self) -> Store:
+        return Store(settings.data_dir() / "data.db")
+
+    def slash(self, raw_args: str, *, source: Any = None, **_: Any) -> str:
+        here = ""
+        if source is not None and getattr(source, "chat_id", None):
+            platform = getattr(source.platform, "value", source.platform)
+            thread = f":{source.thread_id}" if getattr(source, "thread_id", None) else ""
+            here = "" if platform == "local" else f"{platform}:{source.chat_id}{thread}"
+        return self.run(raw_args.split(), here)
+
+    def run(self, args: list[str], here: str = "") -> str:
+        verb, rest = (args[0].lower() if args else "status"), args[1:]
+        try:
+            if verb.isdigit():
+                return self._verdict(int(verb), rest)
+            action = getattr(self, f"_do_{verb}", None)
+            if action is None:
+                return HELP
+            return action(rest, here)
+        except jobs.JobError as exc:
+            return f"Cron refused: {exc}"
+
+    # -- actions --------------------------------------------------------------
+
+    def _do_setup(self, rest: list[str], here: str) -> str:
+        deliver = rest[0] if rest else here
+        if not deliver:
+            return "Where should notes go? For example: afterthought setup telegram:12345 (or run it in that chat)."
+        jobs.setup(self.ctx, deliver)
+        store, cfg = self.store(), settings.load()
+        from .hindsight import Hindsight
+
+        store.set("has_memory", Hindsight.connect(cfg) is not None)
+        store.set("paused", False)
+        return (
+            f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day, never between "
+            f"{cfg.quiet_start} and {cfg.quiet_end}. See /afterthought why for what it thinks about."
+        )
+
+    def _do_status(self, rest: list[str], here: str) -> str:
+        store, cfg, now = self.store(), settings.load(), time.time()
+        found = jobs.find(self.ctx)
+        if len(found) < 2:
+            return "Not set up. Run /afterthought setup in the chat that should get the notes."
+        sent = store.notes(now - 30 * 86400, ("sent",))
+        verdicts = {v: len([n for n in sent if n["verdict"] == v]) for v in VERDICTS}
+        run = store.one("SELECT * FROM runs WHERE finished IS NOT NULL ORDER BY id DESC LIMIT 1")
+        lines = [
+            "Paused." if store.get("paused") else f"On. Notes go to {found[JOB_SPEAK].get('deliver')}.",
+            f"Waiting to be sent: {len(store.notes(0, ('queued',)))}. Sent in 30 days: {len(sent)} "
+            f"({', '.join(f'{k} {n}' for k, n in verdicts.items())}).",
+            f"Open threads: {len(store.open_threads())}. Limit today: {gate.daily_limit(store, cfg, now)}.",
+            f"Last run {cfg.local(run['finished']):%d.%m. %H:%M}: {run['summary']}" if run else "No run finished yet.",
+        ]
+        failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
+        lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
+        if store.get("muted"):
+            lines.append(f"Muted: {', '.join(store.get('muted'))}")
+        return "\n".join(lines)
+
+    def _do_why(self, rest: list[str], here: str) -> str:
+        store, cfg = self.store(), settings.load()
+        lines: list[str] = []
+        for run in store.rows("SELECT * FROM runs WHERE finished IS NOT NULL ORDER BY id DESC LIMIT 5"):
+            lines.append(f"{cfg.local(run['started']):%d.%m. %H:%M} {run['mode']}: {run['summary']}")
+            lines += [f"  - {c}" for c in json.loads(run["considered"])]
+            for note in store.rows("SELECT * FROM notes WHERE run_id=? ORDER BY id", run["id"]):
+                state = f"held back, {note['held_reason']}" if note["state"] == "held" else note["state"]
+                lines.append(f"  #{note['id']} {state}: {note['text'][:140]}")
+        return "\n".join(lines) or "No run finished yet."
+
+    def _do_threads(self, rest: list[str], here: str) -> str:
+        cfg = settings.load()
+        lines = []
+        for t in self.store().open_threads():
+            when = f" (looks again {cfg.local(t['check_at']):%d.%m. %H:%M})" if t["check_at"] else ""
+            lines.append(f"{t['id']}. {t['title']}{when}")
+        return "\n".join(lines) or "No open threads."
+
+    def _do_now(self, rest: list[str], here: str) -> str:
+        self.store().set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
+        jobs.run_now(self.ctx)
+        return "Started. /afterthought why shows what came of it."
+
+    def _do_off(self, rest: list[str], here: str) -> str:
+        self.store().set("paused", True)
+        return "Paused. /afterthought on resumes."
+
+    def _do_on(self, rest: list[str], here: str) -> str:
+        self.store().set("paused", False)
+        return "On."
+
+    def _do_mute(self, rest: list[str], here: str) -> str:
+        store, topic = self.store(), " ".join(rest)
+        if topic:
+            store.set("muted", sorted({*store.get("muted", []), topic}))
+        return f"Muted: {', '.join(store.get('muted', [])) or 'nothing'}"
+
+    def _do_unmute(self, rest: list[str], here: str) -> str:
+        store, topic = self.store(), " ".join(rest).lower()
+        store.set("muted", [m for m in store.get("muted", []) if m.lower() != topic])
+        return f"Muted: {', '.join(store.get('muted', [])) or 'nothing'}"
+
+    def _do_remove(self, rest: list[str], here: str) -> str:
+        return f"Removed {jobs.remove(self.ctx)} jobs. Now: hermes plugins remove afterthought"
+
+    def _do_help(self, rest: list[str], here: str) -> str:
+        return HELP
+
+    def _verdict(self, number: int, rest: list[str]) -> str:
+        verdict = rest[0].lower() if rest else ""
+        if verdict not in VERDICTS:
+            return f"Say one of: {', '.join(VERDICTS)}"
+        if not self.store().record_verdict(number, verdict, " ".join(rest[1:])):
+            return f"There is no sent note #{number}."
+        return f"Noted: #{number} {verdict}."
+
+    # -- terminal --------------------------------------------------------------
+
+    def argparse(self, parser: Any) -> None:
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], on, off, mute, remove")
+        parser.set_defaults(func=self.terminal)
+
+    def terminal(self, args: Any) -> None:
+        print(self.run(list(getattr(args, "words", []) or [])))

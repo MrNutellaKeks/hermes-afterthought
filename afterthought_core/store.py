@@ -1,0 +1,129 @@
+"""Everything the plugin remembers: threads, notes, runs. One SQLite file in plugin-data."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS threads (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
+  due_at REAL, check_at REAL, state TEXT NOT NULL DEFAULT 'open', outcome TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS notes (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, why_now TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL DEFAULT '', thread_id INTEGER, run_id INTEGER,
+  state TEXT NOT NULL, held_reason TEXT NOT NULL DEFAULT '', created REAL NOT NULL, expires_at REAL,
+  sent_at REAL, verdict TEXT NOT NULL DEFAULT '', verdict_reason TEXT NOT NULL DEFAULT '', verdict_at REAL);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY, mode TEXT NOT NULL, started REAL NOT NULL, finished REAL,
+  summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS evidence (run_id INTEGER NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (run_id, ref));
+CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"""
+
+VERDICTS = ("used", "known", "outdated", "stop")
+
+
+class Store:
+    def __init__(self, path: Path | str):
+        self.path = str(path)
+        with closing(self._open()) as db, db:
+            db.executescript(SCHEMA)
+
+    def _open(self) -> sqlite3.Connection:
+        db = sqlite3.connect(self.path, timeout=15)
+        db.row_factory = sqlite3.Row
+        return db
+
+    def rows(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        with closing(self._open()) as db:
+            return [dict(r) for r in db.execute(sql, args)]
+
+    def one(self, sql: str, *args: Any) -> dict[str, Any] | None:
+        found = self.rows(sql, *args)
+        return found[0] if found else None
+
+    def write(self, sql: str, *args: Any) -> int:
+        """Run one statement; the new row id for an INSERT, else the number of changed rows."""
+        with closing(self._open()) as db, db:
+            cur = db.execute(sql, args)
+            return int(cur.lastrowid or 0) if sql.lstrip().upper().startswith("INSERT") else cur.rowcount
+
+    # -- meta ---------------------------------------------------------------
+
+    def get(self, key: str, default: Any = None) -> Any:
+        row = self.one("SELECT value FROM meta WHERE key=?", key)
+        return default if row is None else json.loads(row["value"])
+
+    def set(self, key: str, value: Any) -> None:
+        self.write("INSERT OR REPLACE INTO meta VALUES (?,?)", key, json.dumps(value, ensure_ascii=False))
+
+    # -- runs ---------------------------------------------------------------
+
+    def start_run(self, mode: str, seen: dict[str, int], now: float | None = None) -> int:
+        return self.write(
+            "INSERT INTO runs (mode, started, seen) VALUES (?,?,?)", mode, now or time.time(), json.dumps(seen)
+        )
+
+    def open_run(self, now: float | None = None, max_age: float = 3600) -> dict[str, Any] | None:
+        return self.one(
+            "SELECT * FROM runs WHERE finished IS NULL AND started>? ORDER BY id DESC LIMIT 1",
+            (now or time.time()) - max_age,
+        )
+
+    def finish_run(self, run_id: int, summary: str, considered: list[str], now: float | None = None) -> None:
+        run = self.one("SELECT * FROM runs WHERE id=?", run_id)
+        if run is None:
+            return
+        self.write(
+            "UPDATE runs SET finished=?, summary=?, considered=? WHERE id=?",
+            now or time.time(), summary, json.dumps(considered, ensure_ascii=False), run_id,
+        )
+        self.mark_seen(json.loads(run["seen"]))
+
+    def mark_seen(self, seen: dict[str, int]) -> None:
+        for session_id, last_id in seen.items():
+            self.write(
+                "INSERT INTO chats VALUES (?,?) ON CONFLICT(session_id) DO UPDATE SET last_id=MAX(last_id, excluded.last_id)",
+                session_id, last_id,
+            )
+
+    def seen(self) -> dict[str, int]:
+        return {r["session_id"]: r["last_id"] for r in self.rows("SELECT * FROM chats")}
+
+    def add_evidence(self, run_id: int, refs: list[str]) -> None:
+        for ref in refs:
+            self.write("INSERT OR IGNORE INTO evidence VALUES (?,?)", run_id, ref)
+
+    def evidence(self, run_id: int) -> set[str]:
+        return {r["ref"] for r in self.rows("SELECT ref FROM evidence WHERE run_id=?", run_id)}
+
+    # -- threads ------------------------------------------------------------
+
+    def open_threads(self) -> list[dict[str, Any]]:
+        return self.rows("SELECT * FROM threads WHERE state='open' ORDER BY COALESCE(check_at, due_at, updated)")
+
+    def due_threads(self, now: float) -> list[dict[str, Any]]:
+        return self.rows(
+            "SELECT * FROM threads WHERE state='open' AND check_at IS NOT NULL AND check_at<=? ORDER BY check_at", now
+        )
+
+    # -- notes --------------------------------------------------------------
+
+    def notes(self, since: float, states: tuple[str, ...] = ("queued", "sent")) -> list[dict[str, Any]]:
+        marks = ",".join("?" * len(states))
+        return self.rows(f"SELECT * FROM notes WHERE created>=? AND state IN ({marks}) ORDER BY id", since, *states)
+
+    def record_verdict(self, number: int, verdict: str, reason: str, now: float | None = None) -> bool:
+        return bool(
+            self.write(
+                "UPDATE notes SET verdict=?, verdict_reason=?, verdict_at=? WHERE id=? AND state='sent'",
+                verdict, reason, now or time.time(), number,
+            )
+        )
