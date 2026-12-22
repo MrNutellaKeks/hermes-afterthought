@@ -73,7 +73,7 @@ class Hindsight:
             with exc:
                 raise Refused(exc.code, exc.read()[:200].decode(errors="replace")) from None
 
-    def reflect(self, question: str, timeout: float = 100) -> str:
+    def reflect(self, question: str, timeout: float = 240) -> str:
         """Hindsight's answer, or "" when memory holds nothing that answers it."""
         try:
             reply = self._call(

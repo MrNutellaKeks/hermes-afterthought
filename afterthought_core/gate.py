@@ -20,6 +20,7 @@ REPEAT_OVERLAP = 0.6
 NOTE_TTL = 36 * 3600
 USER_BUSY = 10 * 60
 MAX_HOLD = 3 * 3600
+REVIEW_HOLD = 14 * 3600  # long enough for the first run of the morning to look at an evening chat
 
 
 # -- when to think ----------------------------------------------------------
@@ -125,8 +126,11 @@ def next_note(store: Store, cfg: Settings, now: float, last_active: float) -> di
     if sent and now - sent[0]["sent_at"] < cfg.gap_minutes * 60:
         return None
     note = min(queued, key=lambda n: (KINDS.index(n["kind"]), n["created"]))
-    if now - last_active < USER_BUSY and now - note["created"] < MAX_HOLD:
-        return None  # mid-conversation: the note can wait until the user is done
+    if now - last_active < USER_BUSY:  # mid-conversation: the note can wait, but not all day
+        return note if now - note["created"] >= MAX_HOLD else None
+    run = store.one("SELECT MAX(started) AS at FROM runs WHERE finished IS NOT NULL AND mode='follow_up'")
+    if note["created"] < last_active and (run["at"] or 0) < last_active and now - last_active < REVIEW_HOLD:
+        return None  # the user has talked since: the next run first checks whether the note still holds
     return note
 
 

@@ -16,9 +16,10 @@ RUN_TOOLSET = "afterthought_run"
 CHAT_TOOLSET = "afterthought"
 # All a run may call. Everything here reads; the afterthought tools write to this plugin's own database.
 ALLOWED = {
-    "web_search", "web_extract", "session_search", "tool_search", "tool_describe", "tool_call",
+    "web_search", "web_extract", "session_search",
     "mobile_devices", "mobile_calendar_events", "mobile_reminders_list", "mobile_request_result",
 }
+MAX_LOOKUPS = 25
 SESSION_ID = re.compile(r'"session_id":\s*"([^"]+)"')
 
 
@@ -82,6 +83,7 @@ DONE = _schema(
     {
         "summary": {**STR, "description": "One or two sentences: what you looked at and what came of it."},
         "considered": {"type": "array", "items": STR, "description": "What you thought of raising and why you did or did not."},
+        "withdraw": {"type": "array", "items": {"type": "integer"}, "description": "Numbers of waiting notes to drop."},
     },
     ["summary"],
 )
@@ -106,6 +108,7 @@ class Tools:
 
     def __init__(self, ctx: Any):
         self.ctx = ctx
+        self.lookups: dict[str, int] = {}
 
     # -- context --------------------------------------------------------------
 
@@ -208,6 +211,10 @@ class Tools:
         if run is None:
             return {"error": "no run is open"}
         considered = [str(c) for c in args.get("considered") or []]
+        for number in args.get("withdraw") or []:
+            store.write(
+                "UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number
+            )
         brief.finish(store, settings.load(), run, str(args.get("summary") or ""), considered, now)
         return {"finished": True}
 
@@ -227,11 +234,15 @@ class Tools:
 
     def guard(self, tool_name: str = "", **_: Any) -> dict[str, str] | None:
         """A run may read and nothing else, whatever tools other plugins or MCP servers bring along."""
-        if not self.in_run() or tool_name.startswith("afterthought_") or tool_name in ALLOWED:
+        if not self.in_run() or tool_name.startswith("afterthought_") or tool_name.startswith("tool_"):
             return None
-        if tool_name in settings.load().extra_tools:
-            return None
-        return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
+        if tool_name not in ALLOWED and tool_name not in settings.load().extra_tools:
+            return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
+        run = self.ctx.current_cron_execution().execution_id
+        self.lookups = {run: self.lookups.get(run, 0) + 1}  # one run at a time, older counts are dropped
+        if self.lookups[run] > MAX_LOOKUPS:
+            return {"action": "block", "message": "No lookups left in this run. Decide with what you have, then finish."}
+        return None
 
     def observe(self, tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> None:
         """Remember what a run really opened: only that may back up a note."""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -85,11 +86,16 @@ def setup(ctx: Any, deliver: str) -> None:
             _cron(ctx, action="create", **job)
 
 
-def run_now(ctx: Any) -> None:
+def run_now(ctx: Any, *, terminal: bool = False) -> None:
     job = find(ctx).get(JOB_THINK)
     if job is None:
         raise JobError("not set up yet")
-    _cron(ctx, action="run", job_id=job["job_id"])
+    if terminal:  # the tool runs a job inside the calling process, and this one is about to end
+        from hermes_cli.chat_launch import hermes_command
+
+        subprocess.run(hermes_command(["cron", "run", job["job_id"]]), check=False)
+    else:
+        _cron(ctx, action="run", job_id=job["job_id"])
 
 
 def remove(ctx: Any) -> int:

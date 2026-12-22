@@ -191,6 +191,15 @@ class SpeakTest(Base):
         self.assertIsNone(self.next(active=NOON - 30))
         self.assertIsNotNone(self.next(NOON + 4 * HOUR, active=NOON + 4 * HOUR - 30))
 
+    def test_a_chat_after_the_note_is_reviewed_first(self):
+        self.queue(at=NOON - 2 * HOUR)
+        talked = NOON - HOUR
+        self.assertIsNone(self.next(active=talked))
+        self.store.finish_run(self.store.start_run("idea", {}, NOON - 60), "", [], NOON)
+        self.assertIsNone(self.next(active=talked), "an idea run does not read the chats")
+        self.store.finish_run(self.store.start_run("follow_up", {}, NOON - 60), "", [], NOON)
+        self.assertIsNotNone(self.next(active=talked))
+
     def test_quiet_hours_and_expiry(self):
         self.queue(expires_at=NOON + 12 * HOUR)
         self.assertIsNone(self.next(NOON + 11 * HOUR))
@@ -287,7 +296,7 @@ class RunTest(Base):
             json.dumps({"mode": "local_external", "api_url": f"http://127.0.0.1:{server.server_port}", "bank_id": "me"}))
         import time
         state_db(self.home / "state.db", [("a", "local", "user", "key sk-123 is new", time.time() - 2 * HOUR)])
-        self.job = types.SimpleNamespace(job_name=JOB_THINK)
+        self.job = types.SimpleNamespace(job_name=JOB_THINK, execution_id="e1")
         self.ctx = types.SimpleNamespace(
             current_cron_execution=lambda: self.job, redact_text=lambda t, force: t.replace("sk-123", "[key]"))
         self.tools = tools.Tools(self.ctx)
@@ -311,7 +320,10 @@ class RunTest(Base):
                     why_now="in zwei Tagen, nichts eingetragen")
         self.assertIn("not read", self.call("note", source="https://nope.example", **note)["held_back_because"])
         self.assertTrue(self.call("note", source="memory", **note)["queued"])
-        self.call("done", summary="ok", considered=["dentist: sent"])
+        self.assertTrue(self.call("note", source="chat:a", **{**note, "text": "Der neue Schlüssel fehlt noch im Backup-Skript.",
+                                                              "topic": "Backup"})["queued"])
+        self.call("done", summary="ok", considered=["dentist: sent"], withdraw=[3])
+        self.assertEqual([n["id"] for n in self.store.notes(0, ("queued",))], [2])
         self.assertEqual(self.store.seen(), {"a": 1})
         self.assertIsNone(self.call("begin")["look_ahead"], "once a day")
 
@@ -331,6 +343,10 @@ class RunTest(Base):
         self.assertIsNone(self.tools.guard(tool_name="web_search"))
         for name in ("terminal", "write_file", "mobile_reminder_create", "mcp__x__delete"):
             self.assertEqual(self.tools.guard(tool_name=name)["action"], "block")
+        for _ in range(tools.MAX_LOOKUPS):
+            last = self.tools.guard(tool_name="web_extract")
+        self.assertIn("No lookups left", last["message"])
+        self.assertIsNone(self.tools.guard(tool_name="afterthought_done"))
         self.job = None  # any other session is left alone, and cannot use the run tools
         self.assertIsNone(self.tools.guard(tool_name="terminal"))
         self.assertIn("only works inside", self.call("begin")["error"])

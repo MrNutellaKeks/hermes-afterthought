@@ -23,6 +23,7 @@ HELP = """/afterthought             what it is doing
 class Commands:
     def __init__(self, ctx: Any):
         self.ctx = ctx
+        self.terminal_mode = False
 
     def store(self) -> Store:
         return Store(settings.data_dir() / "data.db")
@@ -106,7 +107,7 @@ class Commands:
 
     def _do_now(self, rest: list[str], here: str) -> str:
         self.store().set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
-        jobs.run_now(self.ctx)
+        jobs.run_now(self.ctx, terminal=self.terminal_mode)
         return "Started. /afterthought why shows what came of it."
 
     def _do_off(self, rest: list[str], here: str) -> str:
@@ -149,4 +150,5 @@ class Commands:
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:
+        self.terminal_mode = True
         print(self.run(list(getattr(args, "words", []) or [])))
