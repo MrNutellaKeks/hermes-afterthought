@@ -250,6 +250,10 @@ class Tools:
             return {"action": "block", "message": "No lookups left in this run. Decide with what you have, then finish."}
         return None
 
+    def silence(self, **_: Any) -> str | None:
+        """End every run with Hermes' silence marker. Other plugins, like the mobile app's push, announce any other text."""
+        return "[SILENT]" if self.execution() else None
+
     def observe(self, tool_name: str = "", args: Any = None, result: Any = None, **_: Any) -> None:
         """Remember what a run really opened: only that may back up a note."""
         if not self.execution():
@@ -275,6 +279,7 @@ class Tools:
         self.ctx.register_tool(name=REPLY["name"], toolset=CHAT_TOOLSET, schema=REPLY, handler=self.reply)
         self.ctx.register_hook("pre_tool_call", self.guard)
         self.ctx.register_hook("post_tool_call", self.observe)
+        self.ctx.register_hook("transform_llm_output", self.silence)
 
 
 def opened_urls(args: Any, result: str) -> set[str]:

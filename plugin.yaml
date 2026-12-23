@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.1.0
+version: 0.1.1
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches one idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -19,6 +19,7 @@ provides_tools:
 provides_hooks:
   - pre_tool_call
   - post_tool_call
+  - transform_llm_output
 config_schema:
   notes_per_day: {type: int, default: 3, label: Notes per day, description: "Most notes sent in one day, ideas included."}
   gap_minutes: {type: int, default: 90, label: Minutes between notes, description: "Shortest time between two notes."}

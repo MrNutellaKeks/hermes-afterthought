@@ -382,6 +382,13 @@ class RunTest(Base):
         self.assertIsNone(self.tools.guard(tool_name="terminal"))
         self.assertIn("only works inside", self.call("begin")["error"])
 
+    def test_a_run_always_ends_silently(self):
+        self.assertEqual(self.tools.silence(response_text="ok", platform="cron"), "[SILENT]")
+        self.job = types.SimpleNamespace(job_name="someone else's", execution_id="e9")
+        self.assertIsNone(self.tools.silence(response_text="ok", platform="cron"))
+        self.job = None
+        self.assertIsNone(self.tools.silence(response_text="a normal reply"))
+
     def test_two_dead_runs_are_not_retried_forever(self):
         for _ in range(2):
             self.assertTrue(self.call("begin")["finished_chats"])

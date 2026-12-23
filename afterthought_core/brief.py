@@ -15,7 +15,7 @@ from .store import Store
 # prompts and blocks a run over a quoted sentence), and a plugin update changes the task without touching the job.
 JOB_PROMPT = (
     "Call afterthought_begin once, then follow the instructions in its result. "
-    "Your final answer is not delivered to anyone: finish with the single word ok."
+    "Your final answer is not delivered to anyone: finish with exactly [SILENT]."
 )
 
 RULES = """You are the user's assistant, thinking between conversations. Nobody asked for this run and nobody reads your final answer. The only way to reach the user is afterthought_note. A note interrupts them, so most runs end without one.
