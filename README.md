@@ -210,4 +210,14 @@ python -m unittest discover -s tests
 hermes plugins validate .
 ```
 
+## Star History
+
+<a href="https://www.star-history.com/?repos=mrnutellakeks%2Fhermes-afterthought&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=mrnutellakeks/hermes-afterthought&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=mrnutellakeks/hermes-afterthought&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=mrnutellakeks/hermes-afterthought&type=date&legend=top-left" />
+ </picture>
+</a>
+
 No dependencies beyond Hermes and the standard library. MIT license. Not affiliated with Hindsight or Nous Research.
