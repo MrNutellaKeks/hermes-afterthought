@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from . import JOB_SPEAK, JOB_THINK, gate, jobs, settings
+from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
 HELP = """/afterthought             what it is doing
@@ -18,6 +19,15 @@ HELP = """/afterthought             what it is doing
 /afterthought mute <topic> | unmute <topic>
 /afterthought <number> used | known | outdated | stop
 /afterthought remove      delete its jobs"""
+
+
+def _memory(store: Store, cfg: settings.Settings) -> str:
+    memory = Hindsight.connect(cfg)
+    if memory is None:
+        return "Hindsight: not set up. Works without, but there is no daily look ahead."
+    trouble = store.get("memory_error")
+    late = f"\nIts last long question (look ahead or idea) got no answer: {trouble}. That run went on without it." if trouble else ""
+    return memory.status() + late
 
 
 class Commands:
@@ -56,13 +66,12 @@ class Commands:
             return "Where should notes go? For example: afterthought setup telegram:12345 (or run it in that chat)."
         jobs.setup(self.ctx, deliver)
         store, cfg = self.store(), settings.load()
-        from .hindsight import Hindsight
-
         store.set("has_memory", Hindsight.connect(cfg) is not None)
         store.set("paused", False)
         return (
             f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day, never between "
-            f"{cfg.quiet_start} and {cfg.quiet_end}. See /afterthought why for what it thinks about."
+            f"{cfg.quiet_start} and {cfg.quiet_end}. See /afterthought why for what it thinks about.\n"
+            f"{_memory(store, cfg)}"
         )
 
     def _do_status(self, rest: list[str], here: str) -> str:
@@ -79,9 +88,12 @@ class Commands:
             f"({', '.join(f'{k} {n}' for k, n in verdicts.items())}).",
             f"Open threads: {len(store.open_threads())}. Limit today: {gate.daily_limit(store, cfg, now)}.",
             f"Last run {cfg.local(run['finished']):%d.%m. %H:%M}: {run['summary']}" if run else "No run finished yet.",
+            _memory(store, cfg),
         ]
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
+        if cfg.fact_check and store.get("check_error"):
+            lines.append(f"The last source check did not work, so its note was not checked: {store.get('check_error')}")
         if store.get("muted"):
             lines.append(f"Muted: {', '.join(store.get('muted'))}")
         return "\n".join(lines)
@@ -94,7 +106,8 @@ class Commands:
             lines += [f"  - {c}" for c in json.loads(run["considered"])]
             for note in store.rows("SELECT * FROM notes WHERE run_id=? ORDER BY id", run["id"]):
                 state = f"held back, {note['held_reason']}" if note["state"] == "held" else note["state"]
-                lines.append(f"  #{note['id']} {state}: {note['text'][:140]}")
+                text = note["text"] if len(note["text"]) <= 140 else note["text"][:139] + "…"
+                lines.append(f"  #{note['id']} {state}: {text}")
         return "\n".join(lines) or "No run finished yet."
 
     def _do_threads(self, rest: list[str], here: str) -> str:

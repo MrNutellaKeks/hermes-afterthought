@@ -22,12 +22,15 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, mode TEXT NOT NULL, execution TEXT NOT NULL DEFAULT '', started REAL NOT NULL, finished REAL,
   summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
-CREATE TABLE IF NOT EXISTS evidence (run_id INTEGER NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (run_id, ref));
+CREATE TABLE IF NOT EXISTS evidence (
+  run_id INTEGER NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', PRIMARY KEY (run_id, ref));
 CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
 VERDICTS = ("used", "known", "outdated", "stop")
+EVIDENCE_CHARS = 60_000
+SEARCHES = "~searches"  # search results: a note may agree with them, but not name them as its source
 
 
 class Store:
@@ -35,6 +38,8 @@ class Store:
         self.path = str(path)
         with closing(self._open()) as db, db:
             db.executescript(SCHEMA)
+            if "text" not in {c["name"] for c in db.execute("PRAGMA table_info(evidence)")}:  # made by 0.1
+                db.execute("ALTER TABLE evidence ADD COLUMN text TEXT NOT NULL DEFAULT ''")
 
     def _open(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15)
@@ -85,6 +90,11 @@ class Store:
             now or time.time(), summary, json.dumps(considered, ensure_ascii=False), run_id,
         )
         self.mark_seen(json.loads(run["seen"]))
+        # What was read is only needed until the notes are checked. Runs that died are cleared a day later.
+        self.write(
+            "UPDATE evidence SET text='' WHERE run_id=? OR run_id IN (SELECT id FROM runs WHERE started<?)",
+            run_id, (now or time.time()) - 86400,
+        )
 
     def mark_seen(self, seen: dict[str, int]) -> None:
         for session_id, last_id in seen.items():
@@ -96,12 +106,24 @@ class Store:
     def seen(self) -> dict[str, int]:
         return {r["session_id"]: r["last_id"] for r in self.rows("SELECT * FROM chats")}
 
-    def add_evidence(self, run_id: int, refs: list[str]) -> None:
-        for ref in refs:
-            self.write("INSERT OR IGNORE INTO evidence VALUES (?,?)", run_id, ref)
+    def add_evidence(self, run_id: int, read: dict[str, str]) -> None:
+        """What a run has read, by ref. Reading more of the same source adds to its text."""
+        for ref, text in read.items():
+            self.write(
+                """INSERT INTO evidence (run_id, ref, text) VALUES (?,?,?) ON CONFLICT(run_id, ref) DO UPDATE
+                   SET text=CASE WHEN instr(text, excluded.text) THEN text ELSE substr(text||char(10)||excluded.text, 1, ?) END""",
+                run_id, ref, text[:EVIDENCE_CHARS], EVIDENCE_CHARS,
+            )
 
     def evidence(self, run_id: int) -> set[str]:
-        return {r["ref"] for r in self.rows("SELECT ref FROM evidence WHERE run_id=?", run_id)}
+        return {r["ref"] for r in self.rows("SELECT ref FROM evidence WHERE run_id=? AND ref<>?", run_id, SEARCHES)}
+
+    def evidence_text(self, run_id: int, ref: str) -> str:
+        row = self.one("SELECT text FROM evidence WHERE run_id=? AND ref=?", run_id, ref)
+        return row["text"] if row else ""
+
+    def other_texts(self, run_id: int, ref: str) -> list[str]:
+        return [r["text"] for r in self.rows("SELECT text FROM evidence WHERE run_id=? AND ref<>? AND text<>''", run_id, ref)]
 
     # -- threads ------------------------------------------------------------
 

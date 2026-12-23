@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import subprocess
 from pathlib import Path
@@ -42,7 +41,9 @@ def _cron(ctx: Any, **args: Any) -> dict[str, Any]:
     data = _dispatch(ctx, args)
     if "Unknown tool" in str(data.get("error")):
         # `hermes afterthought` runs outside the gateway, where Hermes has not loaded its own tools.
-        importlib.import_module("tools.cronjob_tools")
+        from tools.registry import discover_builtin_tools
+
+        discover_builtin_tools()
         data = _dispatch(ctx, args)
     if not isinstance(data, dict) or data.get("error") or data.get("success") is False:
         raise JobError(str((data or {}).get("error") or data))
@@ -64,7 +65,7 @@ def setup(ctx: Any, deliver: str) -> None:
         (scripts / file).write_text(LAUNCHER.format(plugin=plugin, function=function), encoding="utf-8")
 
     # no_mcp: without it cron adds every MCP server, and those can write.
-    toolsets = ["web", "session_search", RUN_TOOLSET, "no_mcp"]
+    toolsets = ["web", RUN_TOOLSET, "no_mcp"]
     if ctx.has_plugin(MOBILE_PLUGIN):
         toolsets.append("mobile_device")
     wanted = {

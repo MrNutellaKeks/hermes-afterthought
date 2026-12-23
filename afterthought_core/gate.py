@@ -20,6 +20,7 @@ REPEAT_OVERLAP = 0.6
 NOTE_TTL = 36 * 3600
 USER_BUSY = 10 * 60
 MAX_HOLD = 3 * 3600
+UNSUPPORTED = "the source does not back this up"
 REVIEW_HOLD = 14 * 3600  # long enough for the first run of the morning to look at an evening chat
 
 

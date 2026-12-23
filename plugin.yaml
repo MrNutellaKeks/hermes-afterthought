@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.1.1
+version: 0.2.0
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches one idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -11,6 +11,7 @@ tags: [proactive, memory, hindsight, automation]
 provides_tools:
   - afterthought_begin
   - afterthought_memory
+  - afterthought_chats
   - afterthought_github
   - afterthought_thread
   - afterthought_note
@@ -28,9 +29,10 @@ config_schema:
   idea_hour: {type: int, default: 15, label: Idea hour, description: "Hour (0-23) from which the daily idea run may start. -1 turns ideas off."}
   runs_per_day: {type: int, default: 12, label: Runs per day, description: "Most model runs in one day."}
   settle_minutes: {type: int, default: 20, label: Settle minutes, description: "A chat counts as finished after this many quiet minutes."}
+  fact_check: {type: bool, default: true, label: Check notes against their source, description: "A small extra model call compares each note with its source before it is sent."}
   timezone: {type: str, default: "", label: Time zone, description: "IANA name. Empty uses the Hermes time zone."}
   skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: Skipped session sources, description: "Session sources that are never read."}
-  hindsight_url: {type: str, default: "", label: Hindsight URL, description: "Empty uses the URL of the Hindsight memory plugin."}
-  hindsight_bank: {type: str, default: "", label: Hindsight bank, description: "Empty uses the bank of the Hindsight memory plugin."}
+  hindsight_url: {type: str, default: "", label: Hindsight URL, description: "Empty uses what the Hindsight memory plugin uses."}
+  hindsight_bank: {type: str, default: "", label: Hindsight bank, description: "Empty uses what the Hindsight memory plugin uses."}
   gh_config_dir: {type: str, default: "", label: GitHub CLI config folder, description: "Only needed when gh is signed in with a non-default GH_CONFIG_DIR."}
   extra_tools: {type: list, default: [], label: Extra allowed tools, description: "More tool names a run may call. Only add tools that read."}

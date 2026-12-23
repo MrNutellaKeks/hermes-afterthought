@@ -8,20 +8,19 @@ import time
 from datetime import datetime
 from typing import Any, Callable
 
-from . import JOB_THINK, brief, chats, gate, github, settings
+from . import JOB_THINK, brief, chats, check, gate, github, settings
 from .hindsight import Hindsight
-from .store import VERDICTS, Store
+from .store import SEARCHES, VERDICTS, Store
 
 RUN_TOOLSET = "afterthought_run"
 CHAT_TOOLSET = "afterthought"
 # All a run may call. Everything here reads; the afterthought tools write to this plugin's own database.
 ALLOWED = {
-    "web_search", "web_extract", "session_search",
+    "web_search", "web_extract",
     "mobile_devices", "mobile_calendar_events", "mobile_reminders_list", "mobile_request_result",
 }
 MAX_LOOKUPS = 25
 LINK = re.compile(r"https?://\S+")
-SESSION_ID = re.compile(r'"session_id":\s*"([^"]+)"')
 
 
 def clean_url(url: str) -> str:
@@ -40,6 +39,19 @@ STR = {"type": "string"}
 BEGIN = _schema("afterthought_begin", "Start this run: returns the instructions and everything new since the last one.", {}, [])
 MEMORY = _schema(
     "afterthought_memory", "Search long-term memory about the user, their projects and past decisions.", {"query": STR}, ["query"]
+)
+CHATS = _schema(
+    "afterthought_chats",
+    "Search the user's earlier chats, or read one of them. A search returns up to six chats with short quotes. All words "
+    "must match; use OR between words for any of them, and quotation marks for a phrase. Pass chat to read one chat, "
+    "together with query to get the part about that.",
+    {
+        "query": STR,
+        "chat": {**STR, "description": "A ref from an earlier result, chat:<id>."},
+        "newest": {"type": "boolean", "description": "Newest messages first instead of the best match."},
+        "by_user": {"type": "boolean", "description": "Only what the user wrote themselves."},
+    },
+    [],
 )
 GITHUB = _schema(
     "afterthought_github",
@@ -63,7 +75,8 @@ THREAD = _schema(
 )
 NOTE = _schema(
     "afterthought_note",
-    "Offer one note to the user. It is checked first (source, repeats, muted topics) and sent later at a fitting time. "
+    "Offer one note to the user. It is checked first (does the source say this, repeats, muted topics) and sent later at a "
+    "fitting time. "
     "When it is held back, accept that unless the reason is something you can correct.",
     {
         "kind": {"type": "string", "enum": list(gate.KINDS), "description": (
@@ -121,10 +134,10 @@ class Tools:
         run = self.ctx.current_cron_execution()
         return str(run.execution_id) if run is not None and run.job_name == JOB_THINK else ""
 
-    def add_evidence(self, refs: list[str]) -> None:
+    def add_evidence(self, read: dict[str, str]) -> None:
         store = self.store()
-        if refs and (run := store.open_run(self.execution())):
-            store.add_evidence(run["id"], refs)
+        if read and (run := store.open_run(self.execution())):
+            store.add_evidence(run["id"], read)
 
     def redact(self, text: str) -> str:
         return self.ctx.redact_text(text, force=True) if text else text
@@ -152,14 +165,38 @@ class Tools:
     def memory(self, args: dict[str, Any]) -> Any:
         memory = Hindsight.connect(settings.load())
         if memory is None:
-            return {"error": "no Hindsight memory is set up here, use session_search"}
-        found = memory.recall(str(args.get("query") or ""))
-        self.add_evidence(["memory"] if found else [])
-        return {"ref": "memory", "memories": [self.redact(m) for m in found]}
+            return {"error": "no Hindsight memory is set up here, use afterthought_chats"}
+        found = [self.redact(m) for m in memory.recall(str(args.get("query") or ""))]
+        self.add_evidence({"memory": "\n".join(found)} if found else {})
+        return {"ref": "memory", "memories": found}
+
+    def chats(self, args: dict[str, Any]) -> Any:
+        cfg, home = settings.load(), settings.hermes_home()
+        query, ref = str(args.get("query") or "").strip(), str(args.get("chat") or "").strip()
+        if ref:
+            session_id = ref.removeprefix("chat:")
+            chat = chats.read(home / "state.db", session_id, cfg.skip_sources, query)
+            if chat is None:
+                return {"error": f"there is no chat {ref} to read"}
+            text = self.redact(chat.excerpt())
+            self.add_evidence({f"chat:{session_id}": text})
+            return {"ref": f"chat:{session_id}", "title": chat.title, "last_message": brief.when(cfg, chat.last_at), "text": text}
+        if not query:
+            return {"error": "pass a query, a chat, or both"}
+        found = chats.search(
+            home, query, cfg.skip_sources, newest=bool(args.get("newest")), by_user=bool(args.get("by_user"))
+        )
+        for chat in found:
+            chat["quotes"] = [self.redact(q) for q in chat["quotes"]]
+        self.add_evidence({f"chat:{c['session_id']}": "\n".join(c["quotes"]) for c in found})
+        return {"chats": [
+            {"ref": f"chat:{c['session_id']}", "title": c["title"], "date": brief.when(cfg, c["at"]), "quotes": c["quotes"]}
+            for c in found
+        ]}
 
     def github(self, args: dict[str, Any]) -> Any:
         found = github.look(str(args.get("ref") or ""), settings.load().gh_config_dir)
-        self.add_evidence([found["ref"]] if "ref" in found else [])
+        self.add_evidence({found["ref"]: json.dumps(found, ensure_ascii=False)} if "ref" in found else {})
         return found
 
     def thread(self, args: dict[str, Any]) -> Any:
@@ -201,7 +238,7 @@ class Tools:
             why_now=str(args.get("why_now") or "").strip(), topic=str(args.get("topic") or "").strip(),
             thread_id=args.get("thread_id"),
         )
-        reason = gate.objection(store, draft, store.evidence(run["id"]), now)
+        reason = gate.objection(store, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
         expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + gate.NOTE_TTL
         number = store.write(
             """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at)
@@ -210,6 +247,33 @@ class Tools:
             "held" if reason else "queued", reason or "", now, expires,
         )
         return {"queued": False, "held_back_because": reason} if reason else {"queued": True, "number": number}
+
+    def _unsupported(self, store: Store, cfg: settings.Settings, draft: gate.Draft, run_id: int, now: float) -> str | None:
+        """Why the source does not carry this note, or None. A check that cannot run holds nothing back, status shows it."""
+        if not cfg.fact_check:
+            return None
+        failed = store.one(
+            "SELECT COUNT(*) AS n FROM notes WHERE run_id=? AND held_reason LIKE ?", run_id, f"{gate.UNSUPPORTED}%"
+        )
+        if failed["n"] >= check.MAX_FAILED:
+            return "several notes of this run were not backed by their source, so this run sends no more"
+        text = store.evidence_text(run_id, draft.source)
+        if not text and draft.source.startswith("chat:"):  # a due thread names the chat it came from
+            chat = chats.read(
+                settings.hermes_home() / "state.db", draft.source.removeprefix("chat:"), cfg.skip_sources, draft.text
+            )
+            text = self.redact(chat.excerpt()) if chat else ""
+        if not text:
+            return "the source was not opened in this run. Open it first, then offer the note again"
+        try:
+            wrong = check.problem(
+                self.ctx, draft.text, draft.source, text, store.other_texts(run_id, draft.source), cfg.local(now).date()
+            )
+        except check.CheckFailed as exc:
+            store.set("check_error", str(exc))
+            return None
+        store.set("check_error", "")
+        return f"{gate.UNSUPPORTED}: {wrong.rstrip('.')}" if wrong else None
 
     def done(self, args: dict[str, Any]) -> Any:
         store, now = self.store(), time.time()
@@ -243,6 +307,8 @@ class Tools:
         run = self.execution()
         if not run or tool_name.startswith(("afterthought_", "tool_")):
             return None
+        if tool_name == "session_search" and tool_name not in settings.load().extra_tools:
+            return {"action": "block", "message": "Use afterthought_chats to search or read earlier chats."}
         if tool_name not in ALLOWED and tool_name not in settings.load().extra_tools:
             return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
         self.lookups[run] = self.lookups.get(run, 0) + 1
@@ -259,17 +325,17 @@ class Tools:
         if not self.execution():
             return
         if tool_name == "web_extract":
-            self.add_evidence(sorted(opened_urls(args, str(result))))
-        elif tool_name == "session_search":
-            self.add_evidence(sorted({f"chat:{s}" for s in SESSION_ID.findall(str(result))}))
+            self.add_evidence(opened_pages(args, str(result)))
+        elif tool_name == "web_search":
+            self.add_evidence({SEARCHES: str(result)})
         elif tool_name == "mobile_calendar_events":
-            self.add_evidence(["calendar"])
+            self.add_evidence({"calendar": self.redact(str(result))})
         elif tool_name == "mobile_reminders_list":
-            self.add_evidence(["reminders"])
+            self.add_evidence({"reminders": self.redact(str(result))})
 
     def register(self) -> None:
         for schema, handler in (
-            (BEGIN, self.begin), (MEMORY, self.memory), (GITHUB, self.github), (THREAD, self.thread),
+            (BEGIN, self.begin), (MEMORY, self.memory), (CHATS, self.chats), (GITHUB, self.github), (THREAD, self.thread),
             (NOTE, self.note), (DONE, self.done),
         ):
             self.ctx.register_tool(
@@ -277,13 +343,18 @@ class Tools:
                 default_platforms=["cron"],
             )
         self.ctx.register_tool(name=REPLY["name"], toolset=CHAT_TOOLSET, schema=REPLY, handler=self.reply)
+        self.ctx.register_auxiliary_task(
+            check.TASK, display_name="Afterthought source check",
+            description="Compares a proactive note with its source before it is sent.",
+            defaults={"reasoning_effort": "low", "timeout": 180},
+        )
         self.ctx.register_hook("pre_tool_call", self.guard)
         self.ctx.register_hook("post_tool_call", self.observe)
         self.ctx.register_hook("transform_llm_output", self.silence)
 
 
-def opened_urls(args: Any, result: str) -> set[str]:
-    """The URLs of a web_extract call that came back with content."""
+def opened_pages(args: Any, result: str) -> dict[str, str]:
+    """The pages of a web_extract call that came back with content, by URL."""
     asked = args.get("urls") if isinstance(args, dict) else None
     asked = [asked] if isinstance(asked, str) else list(asked or [])
     start = result.find("{")
@@ -292,9 +363,11 @@ def opened_urls(args: Any, result: str) -> set[str]:
     except (ValueError, AttributeError):
         pages = None
     if pages is None:  # a long result is moved to a file and only previewed
-        return {clean_url(u) for u in asked if u in result}
-    urls = {p.get("url") for p in pages if isinstance(p, dict) and p.get("content") and not p.get("error")}
-    return {clean_url(u) for u in urls if u}
+        return {clean_url(u): result for u in asked if u in result}
+    return {
+        clean_url(p["url"]): f"{p.get('title') or ''}\n{p['content']}".strip()
+        for p in pages if isinstance(p, dict) and p.get("url") and p.get("content") and not p.get("error")
+    }
 
 
 def _when(text: Any, cfg: settings.Settings) -> float:

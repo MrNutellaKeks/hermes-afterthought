@@ -12,13 +12,13 @@ import tempfile
 import threading
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, brief, chats, gate, github, jobs, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, brief, chats, check, gate, github, hindsight, jobs, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -106,6 +106,125 @@ class ChatsTest(Base):
         self.assertEqual(chat.lines[0][2], "look at this")
         self.assertLess(len(chat.excerpt()), chats.CHAT_CHARS + 1000)
         self.assertTrue(chat.excerpt().startswith("(earlier messages left out)"))
+
+
+class ChatSearchTest(Base):
+    def setUp(self):
+        super().setUp()
+        state_db(self.home / "state.db", [
+            ("a", "local", "user", "Can the backup run at night?", NOON),
+            ("a", "local", "assistant", "Yes. " + "x" * 900 + " The BACKUP starts at three. " + "y" * 900, NOON + 1),
+            ("a", "local", "user", "thanks, and now the printer", NOON + 2),
+            ("a", "local", "assistant", "The printer is offline.", NOON + 3),
+            ("b", "telegram", "assistant", "", NOON + 4),
+            ("c", "telegram", "user", "[IMPORTANT: backup finished]", NOON + 5),
+            ("d", "telegram", "user", "backup to the other server", NOON + 6),
+            ("job", "cron", "user", "backup prompt", NOON + 7),
+        ])
+
+    def search(self, strict, loose=(), **over):
+        def matching(home, query, skip, newest, by_user, any_word=False):
+            return list(loose if any_word else strict)
+
+        with mock.patch("afterthought_core.chats._matching", matching):
+            return chats.search(self.home, "backup night", UTC.skip_sources, **over)
+
+    def test_short_quotes_around_the_word_and_no_tool_calls(self):
+        found = self.search([2, 5, 6, 7, 1])
+        self.assertEqual([c["session_id"] for c in found], ["a", "d"])
+        self.assertIn("BACKUP starts at three", found[0]["quotes"][0])
+        self.assertLess(len(json.dumps(found)), 1200)
+
+    def test_any_word_only_when_all_words_find_too_little(self):
+        self.assertEqual([c["session_id"] for c in self.search([5], [7, 1])], ["d", "a"])
+        self.assertEqual([c["session_id"] for c in self.search([7, 1], [4])], ["d", "a"])
+
+    def test_read_one_chat(self):
+        db = self.home / "state.db"
+        self.assertIn("printer is offline", chats.read(db, "a", UTC.skip_sources).excerpt())
+        about = chats.read(db, "d", UTC.skip_sources, "server").excerpt()
+        self.assertEqual(about, "user: backup to the other server")
+        self.assertIsNone(chats.read(db, "job", UTC.skip_sources), "a skipped source stays unread")
+        self.assertIsNone(chats.read(db, "nope", UTC.skip_sources))
+
+    def test_a_message_made_of_parts(self):
+        parts = chats.JSON_MARK + json.dumps([{"type": "text", "text": "what is this?"}, {"type": "image_url"}])
+        other = self.home / "parts.db"
+        state_db(other, [("p", "local", "user", parts, NOON - 2 * HOUR)])
+        self.assertEqual(chats.finished(other, {}, [], NOON, 20)[0].excerpt(), "user: what is this?")
+
+
+class CheckTest(unittest.TestCase):
+    def judge(self, claim, since):
+        return check._judge(claim, since, date(2026, 12, 23))
+
+    def test_new_needs_a_recent_date(self):
+        self.assertEqual(self.judge("", ""), "")
+        self.assertEqual(self.judge("runs again", "live"), "")
+        self.assertEqual(self.judge("just released", "2026-12-20"), "")
+        self.assertIn("dates from 2026-04-01", self.judge("now available", "2026-04-01"))
+        self.assertIn("nothing you read shows when", self.judge("now available", ""))
+        self.assertIn("nothing you read shows when", self.judge("now available", "recently"))
+
+    def test_long_sources_keep_the_top_and_what_the_note_is_about(self):
+        text = "Released in May.\n\n" + "\n\n".join(f"filler number {i} " + "z" * 700 for i in range(60))
+        text += "\n\nThe Raspberry adapter needs firmware twelve."
+        cut = check.passages(text, "Your Raspberry adapter needs new firmware")
+        self.assertLessEqual(len(cut), check.SOURCE_CHARS + 500)
+        self.assertIn("Released in May", cut)
+        self.assertIn("firmware twelve", cut)
+        self.assertEqual(check.passages("short", "x"), "short")
+
+    def test_an_unusable_answer_is_no_verdict(self):
+        for parsed in (None, {}, {"new_claim": 1, "new_since": "", "wrong_fact": ""}):
+            llm = types.SimpleNamespace(complete_structured=lambda **_: types.SimpleNamespace(parsed=parsed, usage=None))
+            with self.assertRaises(check.CheckFailed):
+                check.problem(types.SimpleNamespace(llm=llm), "note", "memory", "text", [], date(2026, 12, 23))
+
+
+class FindHindsightTest(Base):
+    """Which server and bank are used, and what status says about it."""
+
+    def connect(self, config=None, env=None, cfg=UTC):
+        (self.home / "hindsight").mkdir(exist_ok=True)
+        path = self.home / "hindsight" / "config.json"
+        path.write_text(json.dumps(config)) if config is not None else path.unlink(missing_ok=True)
+        with mock.patch("afterthought_core.hindsight._secret", lambda name: (env or {}).get(name, "")):
+            return Hindsight.connect(cfg)
+
+    def test_where_it_looks(self):
+        self.assertIsNone(self.connect())
+        cloud = self.connect({"mode": "cloud"})
+        self.assertEqual((cloud.url, cloud.bank), ("https://api.hindsight.ai", "hermes"))
+        own = self.connect({"mode": "local_external", "bank_id": "file"},
+                           {"HINDSIGHT_API_URL": "https://h.example/", "HINDSIGHT_BANK_ID": "env"})
+        self.assertEqual((own.url, own.bank), ("https://h.example", "env"))
+        self.assertEqual(self.connect(env={"HINDSIGHT_API_KEY": "k"}).url, "https://api.hindsight.ai")
+        named = self.connect({"mode": "local_embedded"}, cfg=Settings(hindsight_url="http://x:1", hindsight_bank="b"))
+        self.assertEqual((named.url, named.bank, named.profile), ("http://x:1", "b", ""))
+
+    def test_status_names_the_trouble(self):
+        with mock.patch.object(Hindsight, "_call", side_effect=hindsight.Refused(401, "")):
+            self.assertIn("check HINDSIGHT_API_KEY", Hindsight("https://h.example", "me").status())
+        with mock.patch.object(Hindsight, "_call", return_value={"total": 12}):
+            self.assertEqual(Hindsight("https://h.example", "me").status(), "Hindsight: https://h.example, bank me, 12 memories.")
+        self.assertIn("No answer", Hindsight("http://127.0.0.1:9", "me").status())
+
+    def test_embedded_daemon_is_started_by_a_run_and_never_by_status(self):
+        running = []
+        manager = types.SimpleNamespace(is_running=lambda p: bool(running), get_url=lambda p: "http://127.0.0.1:54321")
+        package = types.SimpleNamespace(get_embed_manager=lambda: manager, __file__="/site/hindsight_embed/__init__.py")
+        memory = self.connect({"mode": "local_embedded", "profile": "work"})
+        with mock.patch.dict(sys.modules, hindsight_embed=package), mock.patch("subprocess.run") as start, \
+                mock.patch.dict("os.environ", {"OPENAI_API_KEY": "secret", "HINDSIGHT_API_LLM_MODEL": "x"}):
+            self.assertIn("Asleep", memory.status())
+            start.assert_not_called()
+            self.assertEqual(memory._daemon_url(start=True), "http://127.0.0.1:54321")
+            self.assertEqual(start.call_args.args[0][-1], "work")
+            self.assertEqual({"OPENAI_API_KEY", "HINDSIGHT_API_LLM_MODEL"} & set(start.call_args.kwargs["env"]), set())
+        with mock.patch.dict(sys.modules, hindsight_embed=None):
+            self.assertIn("package is missing", memory.status())
+            self.assertEqual(memory.recall("anything"), [])
 
 
 class WakeTest(Base):
@@ -297,9 +416,18 @@ class RunTest(Base):
         import time
         state_db(self.home / "state.db", [("a", "local", "user", "key sk-123 is new", time.time() - 2 * HOUR)])
         self.job = types.SimpleNamespace(job_name=JOB_THINK, execution_id="e1")
+        self.asked: list[str] = []
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
         self.ctx = types.SimpleNamespace(
-            current_cron_execution=lambda: self.job, redact_text=lambda t, force: t.replace("sk-123", "[key]"))
+            current_cron_execution=lambda: self.job, redact_text=lambda t, force: t.replace("sk-123", "[key]"),
+            llm=types.SimpleNamespace(complete_structured=self.model))
         self.tools = tools.Tools(self.ctx)
+
+    def model(self, *, input, **_):
+        self.asked.append(input[0]["text"])
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return types.SimpleNamespace(parsed=self.answer, usage=None)
 
     def call(self, name, **args):
         return json.loads(self.tools._run_handler(getattr(self.tools, name))(args))
@@ -339,12 +467,71 @@ class RunTest(Base):
         self.call("done", summary="one idea")
         self.assertEqual(self.store.get("idea_day"), settings.load().day(__import__("time").time()))
 
+    def offer(self, **over):
+        return self.call("note", **{
+            "kind": "heads_up", "text": "The new key is not in the backup script yet.", "topic": "backup",
+            "why_now": "changed today", "source": "chat:a", **over})
+
+    def test_a_note_its_source_does_not_carry_is_held(self):
+        self.call("begin")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "The chat says the key is in the script."}
+        self.assertIn("says the key is in the script", self.offer()["held_back_because"])
+        self.assertIn("key [key] is new", self.asked[0], "the check gets what the run read, redacted")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.offer()["queued"])
+
+    def test_the_check_stops_asking_after_three_bad_notes(self):
+        self.call("begin")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "No."}
+        for _ in range(check.MAX_FAILED):
+            self.assertFalse(self.offer()["queued"])
+        self.assertIn("sends no more", self.offer()["held_back_because"])
+        self.assertEqual(len(self.asked), check.MAX_FAILED)
+
+    def test_a_check_that_cannot_run_holds_nothing_back_but_shows(self):
+        self.call("begin")
+        self.answer = RuntimeError("no credits")
+        self.assertTrue(self.offer()["queued"])
+        self.assertIn("no credits", self.store.get("check_error"))
+
+    def test_the_check_can_be_turned_off(self):
+        self.call("begin")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "No."}
+        with mock.patch("afterthought_core.settings.load", lambda home=None: Settings(timezone="UTC", fact_check=False)):
+            self.assertTrue(self.offer()["queued"])
+        self.assertEqual(self.asked, [])
+
+    def test_a_due_thread_is_checked_against_the_chat_it_came_from(self):
+        self.store.mark_seen({"a": 1})
+        self.store.write(
+            "INSERT INTO threads (title, source, check_at, created, updated) VALUES ('Key', 'chat:a', 1, 1, 1)")
+        self.store.write(
+            "INSERT INTO threads (title, source, check_at, created, updated) VALUES ('Page', 'https://x.example', 1, 1, 1)")
+        self.call("begin")
+        self.assertTrue(self.offer()["queued"])
+        self.assertIn("[key] is new", self.asked[0])
+        self.assertIn("not opened in this run", self.offer(source="https://x.example", text="The page has moved to a new host.",
+                                                             topic="page")["held_back_because"])
+
+    def test_what_was_read_is_forgotten_after_the_run(self):
+        self.call("begin")
+        self.assertTrue(self.store.one("SELECT * FROM evidence WHERE text<>''"))
+        self.call("done", summary="ok")
+        self.assertIsNone(self.store.one("SELECT * FROM evidence WHERE text<>''"))
+
+    def test_search_results_back_up_a_note_but_are_no_source(self):
+        self.call("begin")
+        self.tools.observe(tool_name="web_search", args={}, result="The backup script was released on 2026-04-01")
+        self.assertIn("not read", self.offer(source="~searches")["held_back_because"])
+        self.assertTrue(self.offer()["queued"])
+        self.assertIn("2026-04-01", self.asked[0].split("<also_read>")[1])
+
     def test_without_hindsight(self):
         (self.home / "hindsight" / "config.json").unlink()
         got = self.call("begin")
         self.assertEqual([c["ref"] for c in got["finished_chats"]], ["chat:a"])
         self.assertEqual((got["look_ahead"], got["late_thoughts"]), (None, []))
-        self.assertIn("session_search", self.call("memory", query="anything")["error"])
+        self.assertIn("afterthought_chats", self.call("memory", query="anything")["error"])
         note = dict(kind="heads_up", text="The new key is not in the backup script yet.", topic="backup", why_now="changed today")
         self.assertIn("not read", self.call("note", source="memory", **note)["held_back_because"])
         self.assertTrue(self.call("note", source="chat:a", **note)["queued"])
@@ -352,9 +539,28 @@ class RunTest(Base):
 
         self.store.set("next_mode", "idea")
         got = self.call("begin")
-        self.assertIn("session_search", got["about_the_user"])
+        self.assertIn("afterthought_chats", got["about_the_user"])
         self.assertEqual(got["busy_with"], ["Title a"])
         self.assertEqual(FakeHindsight.calls, [])
+
+    def test_a_question_hindsight_cannot_finish_is_shown(self):
+        call = Hindsight._call
+
+        def slow(memory, method, path, *args):
+            if "reflect" in path:
+                raise hindsight.Refused(524, "")
+            return call(memory, method, path, *args)
+
+        with mock.patch.object(Hindsight, "_call", slow):
+            self.assertIsNone(self.call("begin")["look_ahead"])
+            self.assertIn("gave up waiting", self.store.get("memory_error"))
+            self.call("done", summary="ok")
+            self.store.set("next_mode", "idea")
+            self.assertIn("afterthought_memory", self.call("begin")["about_the_user"])
+        self.call("done", summary="ok")
+        self.store.set("next_mode", "idea")
+        self.assertIn("Dentist", self.call("begin")["about_the_user"])
+        self.assertEqual(self.store.get("memory_error"), "")
 
     def test_two_runs_at_once_keep_their_sources_apart(self):
         self.store.set("next_mode", "idea")
@@ -372,7 +578,7 @@ class RunTest(Base):
 
     def test_a_run_can_only_read(self):
         self.assertIsNone(self.tools.guard(tool_name="web_search"))
-        for name in ("terminal", "write_file", "mobile_reminder_create", "mcp__x__delete"):
+        for name in ("terminal", "write_file", "mobile_reminder_create", "mcp__x__delete", "session_search"):
             self.assertEqual(self.tools.guard(tool_name=name)["action"], "block")
         for _ in range(tools.MAX_LOOKUPS):
             last = self.tools.guard(tool_name="web_extract")
@@ -436,6 +642,30 @@ class CronTest(Base):
         self.assertIn("Removed 2", commands.run(["remove"]))
         self.assertEqual([j["name"] for j in self.jobs], ["someone else's"])
         self.assertEqual(list((self.home / "scripts").iterdir()), [])
+
+    def test_status_says_when_notes_go_out_unchecked(self):
+        commands = Commands(self.ctx)
+        commands.run(["setup", "telegram:1"])
+        self.assertIn("Hindsight: not set up", commands.run([]))
+        self.assertNotIn("source check", commands.run([]))
+        with mock.patch.object(Hindsight, "connect", lambda cfg: types.SimpleNamespace(status=lambda: "Hindsight: ok")):
+            self.assertNotIn("no answer", commands.run([]))
+            self.store.set("memory_error", "HTTP 524")
+            self.assertIn("got no answer: HTTP 524", commands.run([]))
+        self.store.set("check_error", "no credits")
+        self.assertIn("was not checked: no credits", commands.run([]))
+
+    def test_a_database_from_0_1_gets_the_new_column(self):
+        old = self.home / "old.db"
+        with contextlib.closing(sqlite3.connect(old)) as db:
+            db.execute("CREATE TABLE evidence (run_id INTEGER NOT NULL, ref TEXT NOT NULL, PRIMARY KEY (run_id, ref))")
+            db.execute("INSERT INTO evidence VALUES (1, 'memory')")
+            db.commit()
+        store = Store(old)
+        store.add_evidence(1, {"memory": "one"})
+        store.add_evidence(1, {"memory": "two"})
+        store.add_evidence(1, {"memory": "one"})
+        self.assertEqual(Store(old).evidence_text(1, "memory").split(), ["one", "two"])
 
     def test_launcher_is_silent_once_the_plugin_is_gone(self):
         import subprocess

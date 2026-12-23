@@ -37,6 +37,7 @@ class Settings:
     idea_hour: int = 15
     runs_per_day: int = 12
     settle_minutes: int = 20
+    fact_check: bool = True
     timezone: str = ""
     skip_sources: list[str] = field(
         default_factory=lambda: ["cron", "subagent", "oneshot", "a2a", "api_server", "tool"]
@@ -55,6 +56,9 @@ class Settings:
                 continue
             default = getattr(cls(), f.name)
             value = raw[f.name]
+            if isinstance(default, bool):
+                values[f.name] = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "yes", "on")
+                continue
             try:
                 values[f.name] = [str(v) for v in value] if isinstance(default, list) else type(default)(value)
             except (TypeError, ValueError):
