@@ -339,6 +339,23 @@ class RunTest(Base):
         self.call("done", summary="one idea")
         self.assertEqual(self.store.get("idea_day"), settings.load().day(__import__("time").time()))
 
+    def test_without_hindsight(self):
+        (self.home / "hindsight" / "config.json").unlink()
+        got = self.call("begin")
+        self.assertEqual([c["ref"] for c in got["finished_chats"]], ["chat:a"])
+        self.assertEqual((got["look_ahead"], got["late_thoughts"]), (None, []))
+        self.assertIn("session_search", self.call("memory", query="anything")["error"])
+        note = dict(kind="heads_up", text="The new key is not in the backup script yet.", topic="backup", why_now="changed today")
+        self.assertIn("not read", self.call("note", source="memory", **note)["held_back_because"])
+        self.assertTrue(self.call("note", source="chat:a", **note)["queued"])
+        self.call("done", summary="ok")
+
+        self.store.set("next_mode", "idea")
+        got = self.call("begin")
+        self.assertIn("session_search", got["about_the_user"])
+        self.assertEqual(got["busy_with"], ["Title a"])
+        self.assertEqual(FakeHindsight.calls, [])
+
     def test_two_runs_at_once_keep_their_sources_apart(self):
         self.store.set("next_mode", "idea")
         page = json.dumps({"results": [{"url": "https://a.example", "content": "text", "error": None}]})
