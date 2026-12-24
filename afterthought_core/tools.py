@@ -20,7 +20,7 @@ ALLOWED = {
     "web_search", "web_extract",
     "mobile_devices", "mobile_calendar_events", "mobile_reminders_list", "mobile_request_result",
 }
-MAX_LOOKUPS = 25
+NEEDED = {"afterthought_begin", "afterthought_thread", "afterthought_note", "afterthought_done"}  # a run cannot do without
 LINK = re.compile(r"https?://\S+")
 FROM_OTHERS = ("mail:", "calendar", "google_calendar")  # refs whose text a stranger may have written: a mail, an invitation
 
@@ -93,12 +93,12 @@ NOTE = _schema(
             "heads_up: a date or a change they must know. answer: a question of theirs that stayed open. "
             "prepared: a step that is ready for their yes. follow_up: news on something running. idea: something new for them."
         )},
-        "text": {**STR, "description": f"The message itself, at most {gate.NOTE_MAX} characters, in the user's language."},
+        "text": {**STR, "description": "The message itself, in the user's language. limits names its greatest length."},
         "why_now": {**STR, "description": "Why it is worth an interruption today. Kept for the log, not sent."},
         "topic": {**STR, "description": "Two or three words that name the subject. Reuse the topic of earlier notes on it."},
         "source": {**STR, "description": "The ref or opened URL that backs it up."},
         "thread_id": {"type": "integer"},
-        "expires_at": {**STR, "description": "When it stops being useful, YYYY-MM-DDTHH:MM. Default: in 36 hours."},
+        "expires_at": {**STR, "description": "When it stops being useful, YYYY-MM-DDTHH:MM, if that is soon."},
     },
     ["kind", "text", "why_now", "topic", "source"],
 )
@@ -173,14 +173,14 @@ class Tools:
         )
 
     def agenda(self, cfg: settings.Settings) -> dict[str, Any]:
-        """The next three days: from Google Calendar, and from a paired phone as far as it shares them."""
+        """The next days: from Google Calendar, and from a paired phone as far as it shares them."""
         start = cfg.local(time.time())
-        end = start + timedelta(days=3)
+        end = start + timedelta(days=cfg.look_ahead_days)
         found = self._phone_agenda(cfg, start.astimezone(), end.astimezone())
         if cfg.google_calendar:
             store = self.store()
             try:
-                found["google_calendar"] = google.events(start, end)
+                found["google_calendar"] = google.events(start, end, cfg.skip_calendars)
                 store.set("google_calendar_error", "")
             except google.GoogleError as exc:
                 store.set("google_calendar_error", str(exc))
@@ -189,7 +189,7 @@ class Tools:
     def _phone_agenda(self, cfg: settings.Settings, start: datetime, end: datetime) -> dict[str, Any]:
         store = self.store()
         store.set("has_agenda", False)
-        if not cfg.calendar or not self.ctx.has_plugin(MOBILE_PLUGIN):
+        if not (cfg.phone_calendar or cfg.phone_reminders) or not self.ctx.has_plugin(MOBILE_PLUGIN):
             return {}
         grants = {g for d in self._phone("mobile_devices").get("devices") or [] for g in d.get("grants") or []}
         wanted = {
@@ -198,7 +198,7 @@ class Tools:
         }
         found, trouble = {}, []
         for name, (grant, tool, args) in wanted.items():
-            if grant not in grants:
+            if grant not in grants or not getattr(cfg, f"phone_{name}"):
                 continue
             store.set("has_agenda", True)
             reply = self._phone(tool, **args, wait_seconds=20, notify_when_ready=False)
@@ -235,7 +235,7 @@ class Tools:
             chat = chats.read(home / "state.db", session_id, cfg.skip_sources, query)
             if chat is None:
                 return {"error": f"there is no chat {ref} to read"}
-            text = self.redact(chat.excerpt())
+            text = self.redact(chat.excerpt(cfg.chat_chars))
             self.add_evidence({f"chat:{session_id}": text})
             return {"ref": f"chat:{session_id}", "title": chat.title, "last_message": brief.when(cfg, chat.last_at), "text": text}
         if not query:
@@ -257,16 +257,16 @@ class Tools:
         if not cfg.gmail:
             return {"error": "no inbox is connected"}
         if ref:
-            found = mail.read(ref)
+            found = mail.read(cfg, ref)
             if found is None:
-                return {"error": f"there is no mail {ref} to read, or it is about signing in and stays closed"}
+                return {"error": f"there is no mail {ref} to read, or it stays closed: it is about signing in, or from a sender the user keeps out"}
             head, text = found
             text = self.redact(f"{head.label()}\n{brief.when(cfg, head.at)}\n\n{text}")
             self.add_evidence({ref: text})
             return {"ref": ref, "newsletter": head.bulk, "text": text}
         if not query:
             return {"error": "pass a query or a ref"}
-        heads = mail.search(query)
+        heads = mail.search(cfg, query)
         self.add_evidence({m.ref: self.redact(f"{m.label()}\n{brief.when(cfg, m.at)}") for m in heads})
         return {"mails": [
             {"ref": m.ref, "from": self.redact(m.sender), "subject": self.redact(m.subject), "date": brief.when(cfg, m.at)}
@@ -320,8 +320,8 @@ class Tools:
             why_now=str(args.get("why_now") or "").strip(), topic=str(args.get("topic") or "").strip(),
             thread_id=args.get("thread_id"),
         )
-        reason = gate.objection(store, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
-        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + gate.NOTE_TTL
+        reason = gate.objection(store, cfg, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
+        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + cfg.note_expires_hours * 3600
         if source.startswith("mail:"):  # the sender is shown below the note, and the inbox may be gone by then
             draft.source += f"|{store.evidence_text(run['id'], source).partition(chr(10))[0]}"
         number = store.write(
@@ -339,21 +339,22 @@ class Tools:
         failed = store.one(
             "SELECT COUNT(*) AS n FROM notes WHERE run_id=? AND held_reason LIKE ?", run_id, f"{gate.UNSUPPORTED}%"
         )
-        if failed["n"] >= check.MAX_FAILED:
+        if failed["n"] >= cfg.failed_checks:
             return "several notes of this run were not backed by their source, so this run sends no more"
         text = store.evidence_text(run_id, draft.source)
         if not text and draft.source.startswith("chat:"):  # a due thread names the chat it came from
             chat = chats.read(
                 settings.hermes_home() / "state.db", draft.source.removeprefix("chat:"), cfg.skip_sources, draft.text
             )
-            text = self.redact(chat.excerpt()) if chat else ""
+            text = self.redact(chat.excerpt(cfg.chat_chars)) if chat else ""
         if not text and draft.source.startswith("mail:"):
             text = self.mail({"ref": draft.source}).get("text", "")
         if not text:
             return "the source was not opened in this run. Open it first, then offer the note again"
         try:
             wrong = check.problem(
-                self.ctx, draft.text, draft.source, text, store.other_texts(run_id, draft.source), cfg.local(now).date()
+                self.ctx, draft.text, draft.source, text, store.other_texts(run_id, draft.source), cfg.local(now).date(),
+                cfg.news_days,
             )
         except check.CheckFailed as exc:
             store.set("check_error", str(exc))
@@ -391,11 +392,16 @@ class Tools:
     def guard(self, tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
         """A run may read and nothing else, whatever tools other plugins or MCP servers bring along."""
         run = self.execution()
-        if not run or tool_name.startswith(("afterthought_", "tool_")):
+        if not run or tool_name in NEEDED:
             return None
-        if tool_name == "session_search" and tool_name not in settings.load().extra_tools:
+        cfg = settings.load()
+        if tool_name in cfg.blocked_tools:
+            return {"action": "block", "message": f"The user turned {tool_name} off. Go on without it."}
+        if tool_name.startswith(("afterthought_", "tool_")):
+            return None
+        if tool_name == "session_search" and tool_name not in cfg.extra_tools:
             return {"action": "block", "message": "Use afterthought_chats to search or read earlier chats."}
-        if tool_name not in ALLOWED and tool_name not in settings.load().extra_tools:
+        if tool_name not in ALLOWED and tool_name not in cfg.extra_tools:
             return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
         if tool_name == "web_extract" and (strange := self._strange_urls(run, args)):
             return {"action": "block", "message": (
@@ -403,7 +409,7 @@ class Tools:
                 "may only open pages a search returned, or sites the user already deals with."
             )}
         self.lookups[run] = self.lookups.get(run, 0) + 1
-        if self.lookups[run] > MAX_LOOKUPS:
+        if self.lookups[run] > cfg.lookups_per_run:
             return {"action": "block", "message": "No lookups left in this run. Decide with what you have, then finish."}
         return None
 

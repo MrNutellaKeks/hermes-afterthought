@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import settings
+from . import VERSION, settings
 from .settings import Settings
 
 logger = logging.getLogger(__name__)
 CLOUD_URL = "https://api.hindsight.ai"
 LOCAL_URL = "http://localhost:8888"
 # Hosts behind Cloudflare refuse Python's default agent (403, error 1010).
-USER_AGENT = "hermes-afterthought/0.2 (+https://github.com/MrNutellaKeks/hermes-afterthought)"
+USER_AGENT = f"hermes-afterthought/{VERSION} (+https://github.com/MrNutellaKeks/hermes-afterthought)"
 
 EMBEDDED = ("local", "local_embedded")
 # Run in a process of its own: the daemon inherits the environment it is started from, and must not get Hermes' keys.
@@ -62,6 +62,8 @@ class Hindsight:
     @classmethod
     def connect(cls, cfg: Settings, home: Path | None = None) -> "Hindsight | None":
         """The server the Hindsight memory plugin uses, unless the settings name another one."""
+        if not cfg.hindsight:
+            return None
         try:
             raw = json.loads(((home or settings.hermes_home()) / "hindsight" / "config.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):

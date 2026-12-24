@@ -1,0 +1,150 @@
+# Settings
+
+Everything here can be changed in three places:
+
+- in the desktop app under **Settings → Plugins → Afterthought**
+- in a terminal with `hermes plugins config afterthought`
+- one at a time: `hermes config set plugins.entries.afterthought.settings.quiet_start "22:30"`
+
+`/afterthought settings` lists what you changed. A value that does not fit is corrected to the nearest one that does, and `/afterthought` says so.
+
+Changes count from the next check on. Only the two schedules need `/afterthought setup` once more.
+
+## Start here
+
+Most people need three or four of these. The rest is for fine tuning.
+
+| I want | Change |
+|---|---|
+| fewer notes | `notes_per_day: 1`, or take kinds out of `note_kinds` |
+| no notes at night or in the morning | `quiet_start`, `quiet_end` |
+| lower cost | `idea_hour: -1` first, then a lower `runs_per_day` |
+| more ideas | `ideas_per_day: 2` or more |
+| to hear about mail sooner | `mail_gap_minutes: 60` and `mail_check_minutes: 30`, which means more runs |
+| fewer runs because of mail | `mail_gap_minutes: 360`, or `updates` added to `mail_newsletters` |
+| some mail kept out entirely | `mail_skip_senders` |
+| another tone, language or focus | `extra_instructions` |
+
+## Notes
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `notes_per_day` | 3 | 0 to 50 | of several ideas on one day only the first counts |
+| `gap_minutes` | 90 | 0 to 1440 | shortest time between two notes |
+| `quiet_start` | 22:00 | | nothing is sent and no model runs from here |
+| `quiet_end` | 08:00 | | until here. The same time twice turns quiet hours off |
+| `note_kinds` | heads_up, answer, prepared, follow_up, idea | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
+| `note_length` | 700 | 100 to 3000 | characters |
+| `note_expires_hours` | 36 | 1 to 336 | a note that could not be sent by then is dropped. A run can set an earlier time |
+| `waiting_notes` | 3 | 1 to 20 | while this many wait to be sent, new ones are refused |
+| `repeat_days` | 45 | 1 to 365 | how far back a note is compared with earlier ones |
+| `thread_gap_hours` | 48 | 0 to 720 | shortest time between two notes on the same thread |
+| `busy_minutes` | 10 | 0 to 240 | how long a note waits after your last message |
+| `busy_hold_hours` | 3 | 0 to 48 | how long it waits at most while you keep chatting |
+| `ignored_notes` | 5 | 0 to 50 | after this many in a row without a reaction, one note a day. 0 turns this off |
+| `speak_schedule` | `*/10 * * * *` | | how often a note may go out. Cron expression, needs setup |
+
+## Runs
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `runs_per_day` | 12 | 0 to 96 | model runs of both kinds |
+| `settle_minutes` | 20 | 1 to 1440 | how long a chat has to be quiet before it is read |
+| `chats_per_run` | 6 | 1 to 20 | finished chats in one run. More wait for the next one |
+| `chat_chars` | 6000 | 1000 to 30000 | how much of each chat, newest part first |
+| `first_look_days` | 7 | 1 to 60 | how old a chat may be to be read by itself. Older ones are only found by searching |
+| `lookups_per_run` | 25 | 0 to 200 | web searches and opened pages |
+| `extra_instructions` | empty | | your own words for every run, [examples](#your-own-instructions) |
+| `think_schedule` | `7,37 * * * *` | | how often it checks for work. Cron expression, needs setup. Nothing else can happen more often than this |
+
+## Ideas
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `idea_hour` | 15 | -1 to 23 | ideas start from this hour, outside quiet hours. -1 turns them off |
+| `ideas_per_day` | 1 | 0 to 10 | each one is a run of its own, the most expensive kind |
+| `idea_gap_minutes` | 120 | 0 to 1440 | shortest time between two |
+| `idea_angles` | empty | | your own starting points, used in turn. Empty uses the [built-in seven](how-it-works.md#an-idea-run) |
+
+## Look ahead
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `look_ahead` | true | | ask Hindsight once a day what is coming up |
+| `look_ahead_days` | 3 | 1 to 14 | for that question and for the calendars |
+
+## Source check
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `fact_check` | true | | compare each note with its source, one small model call |
+| `news_days` | 30 | 1 to 365 | how old something may be and still be called new |
+| `failed_checks` | 3 | 1 to 20 | after this many failed notes a run sends no more |
+
+## Mail
+
+How to connect it: [Mail and calendar](mail-and-calendar.md).
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `gmail` | false | | read Gmail |
+| `mail_query` | in:inbox | | which mail counts as new, in Gmail's search language |
+| `mail_check_minutes` | 60 | 10 to 1440 | how often new mail is counted. Free |
+| `mail_gap_minutes` | 180 | 0 to 1440 | how often new mail may start a run |
+| `mails_per_run` | 25 | 1 to 50 | how many subjects a run sees, the newest ones |
+| `mail_chars` | 6000 | 500 to 30000 | how much of an opened mail |
+| `mail_newsletters` | promotions, social, forums | | Gmail categories that never start a run. `updates` is possible too |
+| `mail_skip_senders` | empty | | addresses or domains it never sees, not even in a search |
+
+`mail_query` only decides what counts as new. A run can still find other mail by searching. To keep mail out completely, use `mail_skip_senders`.
+
+## Calendar
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `google_calendar` | false | | read Google Calendar |
+| `skip_calendars` | empty | | Google calendars to leave out, by name |
+| `phone_calendar` | true | | read the calendar on the phone, if the Hermes app shares it |
+| `phone_reminders` | true | | the same for reminders |
+
+## Hindsight
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `hindsight` | true | | use it if it is set up |
+| `late_thoughts` | true | | pick up Thoughts written after a chat had ended |
+| `hindsight_url` | empty | | empty uses the address of the memory plugin |
+| `hindsight_bank` | empty | | empty uses the bank of the memory plugin |
+
+## Access
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `skip_sources` | cron, subagent, oneshot, a2a, api_server, tool | | kinds of chats it never reads. Add `discord` or `telegram` if others write there |
+| `blocked_tools` | empty | | tools a run may not use: `web_search`, `web_extract`, `afterthought_github`, `afterthought_memory`, `afterthought_chats`, `afterthought_mail` |
+| `extra_tools` | empty | | more tools a run may use. This opens the read-only guard, so only add tools that cannot change anything |
+| `gh_config_dir` | empty | | only if `gh` is signed in with its own `GH_CONFIG_DIR` |
+| `timezone` | empty | | for example `Europe/Berlin`. Empty uses the one of Hermes. Quiet hours, daily limits and the idea hour follow it |
+
+## Your own instructions
+
+`extra_instructions` is added to the task of every run. It shapes what a run looks for and how it writes, and cannot give it more rights. Some that work well as a start:
+
+- Write in German, informal.
+- Never write about work on weekends.
+- Ideas only about the house and the garden.
+- Tell me about every reply from my landlord.
+
+## Which model
+
+Runs use the model your cron jobs use. To pin a cheaper one: `hermes cron edit <id> --model <model> --provider <provider>`, with the id from `hermes cron list`. The source check follows the run. To give it a model of its own, look for "Afterthought source check" under `hermes model` → *Configure auxiliary models*.
+
+## Fixed on purpose
+
+These protect you, so there is no setting for them:
+
+- a run can only read, unless you add tools yourself
+- a note needs a source that was opened in the same run
+- links and codes are taken out of mails, and mails about signing in stay closed
+- after reading mail or a calendar, a run only opens pages from a search or sites you named
+- no more notes on a topic you answered with `stop`. If you change your mind, `/afterthought <number> used` on that note takes it back

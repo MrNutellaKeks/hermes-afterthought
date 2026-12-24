@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import http.server
 import io
 import json
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -19,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, brief, chats, check, gate, github, google, hindsight, jobs, mail, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, brief, chats, check, gate, github, google, hindsight, jobs, mail, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -80,10 +82,37 @@ class SettingsTest(Base):
         at = lambda h: datetime(2026, 12, 22, h, 30, tzinfo=timezone.utc).timestamp()  # noqa: E731
         self.assertEqual([UTC.is_quiet(at(h)) for h in (7, 8, 21, 22)], [True, False, False, True])
 
-    def test_wrong_types_keep_defaults(self):
-        cfg = Settings.from_mapping({"notes_per_day": "many", "gap_minutes": "15", "unknown": 1, "quiet_start": "99:99"})
-        self.assertEqual((cfg.notes_per_day, cfg.gap_minutes), (3, 15))
-        self.assertFalse(cfg.is_quiet(NOON))
+    def test_what_does_not_fit_is_corrected_and_named(self):
+        raw = {"notes_per_day": "many", "gap_minutes": "15", "mail_check_minutes": 1, "idea_hour": 99, "unknown": 1,
+               "quiet_start": "99:99", "gmail": "maybe", "fact_check": "off", "note_kinds": ["idea", "joke"],
+               "skip_calendars": "Work, Family", "timezone": "Moon/Base", "look_ahead_days": None}
+        cfg = Settings.from_mapping(raw)
+        self.assertEqual((cfg.notes_per_day, cfg.gap_minutes, cfg.mail_check_minutes, cfg.idea_hour), (3, 15, 10, 23))
+        self.assertEqual((cfg.quiet_start, cfg.gmail, cfg.fact_check, cfg.note_kinds), ("22:00", False, False, ["idea"]))
+        self.assertEqual((cfg.skip_calendars, cfg.timezone, cfg.look_ahead_days), (["Work", "Family"], "", 3))
+        named = [p.partition(":")[0] for p in settings.problems(raw)]
+        self.assertEqual(sorted(named), ["gmail", "idea_hour", "mail_check_minutes", "note_kinds", "notes_per_day",
+                                         "quiet_start", "timezone", "unknown"])
+        self.assertEqual(settings.problems({"quiet_start": 1350, "gap_minutes": 20}), [])
+        self.assertEqual(settings._minutes("1350"), settings._minutes("22:30"), "YAML turns an unquoted 22:30 into 1350")
+        self.assertEqual((settings._minutes("7"), settings._minutes("0"), settings._minutes("7:75")), (420, 0, None))
+
+    def test_the_form_and_the_docs_know_every_setting(self):
+        """No YAML parser in the standard library, so the form is read line by line."""
+        root, plain = Path(__file__).resolve().parents[1], Settings()
+        form = dict(re.findall(r"^  (\w+): \{type: \w+, default: (.*?), label: ", (root / "plugin.yaml").read_text(), re.M))
+        rows = [line.split("|") for line in (root / "docs" / "settings.md").read_text().splitlines() if line.startswith("| `")]
+        docs = {row[1].strip(" `"): [row[2].strip(" `"), row[3].strip()] for row in rows}
+        self.assertEqual(list(form), [f.name for f in dataclasses.fields(Settings)])
+        self.assertEqual(set(docs), set(form))
+        for name, text in form.items():
+            value = getattr(plain, name)
+            words = "[" + ", ".join(value) + "]" if isinstance(value, list) else json.dumps(value)
+            self.assertEqual(text, words, name)
+            shown = "empty" if value in ("", []) else ", ".join(value) if isinstance(value, list) else text.strip('"')
+            low, high = Settings.__dataclass_fields__[name].metadata.get("range", ("", ""))
+            self.assertEqual(docs[name], [shown, f"{low} to {high}".strip(" to")], name)
+        self.assertIn(f"version: {VERSION}\n", (root / "plugin.yaml").read_text())
 
 
 class ChatsTest(Base):
@@ -97,20 +126,21 @@ class ChatsTest(Base):
             ("job", "cron", "user", "prompt", NOON - 5 * HOUR),
             ("talk", "local", "assistant", "nobody said a word", NOON - 5 * HOUR),
         ])
-        found = chats.finished(db, {}, UTC.skip_sources, NOON, 20)
+        found = chats.finished(db, {}, UTC, NOON)
         self.assertEqual([c.session_id for c in found], ["done"])
-        self.assertEqual(found[0].excerpt(), "user: Is the PR merged?\nassistant: Not yet, CI is red.")
-        self.assertEqual(chats.finished(db, {"done": found[0].last_id}, UTC.skip_sources, NOON, 20), [])
+        self.assertEqual(found[0].excerpt(6000), "user: Is the PR merged?\nassistant: Not yet, CI is red.")
+        self.assertEqual(chats.finished(db, {"done": found[0].last_id}, UTC, NOON), [])
         self.assertEqual(chats.last_user_activity(db, UTC.skip_sources, NOON), NOON - 60)
 
     def test_attachments_and_long_chats(self):
         parts = json.dumps([{"type": "text", "text": "look at this"}, {"type": "image_url", "image_url": {}}])
         rows = [("a", "local", "user", parts, NOON - 9 * HOUR)]
         rows += [("a", "local", "user", f"{i} " + "x" * 900, NOON - 8 * HOUR + i) for i in range(20)]
-        chat = chats.finished(state_db(self.home / "state.db", rows), {}, [], NOON, 20)[0]
+        chat = chats.finished(state_db(self.home / "state.db", rows), {}, UTC, NOON)[0]
         self.assertEqual(chat.lines[0][2], "look at this")
-        self.assertLess(len(chat.excerpt()), chats.CHAT_CHARS + 1000)
-        self.assertTrue(chat.excerpt().startswith("(earlier messages left out)"))
+        self.assertLess(len(chat.excerpt(6000)), 7000)
+        self.assertTrue(chat.excerpt(6000).startswith("(earlier messages left out)"))
+        self.assertEqual(chat.excerpt(99_000).count("user: "), 21)
 
 
 class ChatSearchTest(Base):
@@ -146,8 +176,8 @@ class ChatSearchTest(Base):
 
     def test_read_one_chat(self):
         db = self.home / "state.db"
-        self.assertIn("printer is offline", chats.read(db, "a", UTC.skip_sources).excerpt())
-        about = chats.read(db, "d", UTC.skip_sources, "server").excerpt()
+        self.assertIn("printer is offline", chats.read(db, "a", UTC.skip_sources).excerpt(6000))
+        about = chats.read(db, "d", UTC.skip_sources, "server").excerpt(6000)
         self.assertEqual(about, "user: backup to the other server")
         self.assertIsNone(chats.read(db, "job", UTC.skip_sources), "a skipped source stays unread")
         self.assertIsNone(chats.read(db, "nope", UTC.skip_sources))
@@ -156,18 +186,19 @@ class ChatSearchTest(Base):
         parts = chats.JSON_MARK + json.dumps([{"type": "text", "text": "what is this?"}, {"type": "image_url"}])
         other = self.home / "parts.db"
         state_db(other, [("p", "local", "user", parts, NOON - 2 * HOUR)])
-        self.assertEqual(chats.finished(other, {}, [], NOON, 20)[0].excerpt(), "user: what is this?")
+        self.assertEqual(chats.finished(other, {}, UTC, NOON)[0].excerpt(6000), "user: what is this?")
 
 
 class CheckTest(unittest.TestCase):
-    def judge(self, claim, since):
-        return check._judge(claim, since, date(2026, 12, 23))
+    def judge(self, claim, since, days=30):
+        return check._judge(claim, since, date(2026, 12, 23), days)
 
     def test_new_needs_a_recent_date(self):
         self.assertEqual(self.judge("", ""), "")
         self.assertEqual(self.judge("runs again", "live"), "")
         self.assertEqual(self.judge("just released", "2026-12-20"), "")
         self.assertIn("dates from 2026-04-01", self.judge("now available", "2026-04-01"))
+        self.assertEqual(self.judge("now available", "2026-04-01", 300), "")
         self.assertIn("nothing you read shows when", self.judge("now available", ""))
         self.assertIn("nothing you read shows when", self.judge("now available", "recently"))
 
@@ -302,11 +333,22 @@ class MailTest(GoogleBase):
         self.google_says(mails=INBOX + [one_mail("aaaa09", "a@example.org", "Hi", at=NOON + 2.5), one_mail("aaaa0a", "me@example.org", "Re: Hi", at=NOON + 3, labels=["SENT"])])
         self.assertEqual([m.ref for m in mail.look(self.store, self.cfg)[0]], ["mail:aaaa09"], "same second, but newer, and not my own")
 
+    def test_which_mail_counts_is_up_to_the_user(self):
+        look = lambda **over: [(m.ref[-2:], m.bulk) for m in mail.look(self.store, Settings(gmail=True, **over))[0]]  # noqa: E731
+        self.assertEqual(look(mail_newsletters=[]), [("04", False), ("05", False)])
+        self.assertEqual(look(mails_per_run=1), [("05", True)])
+        self.assertEqual(look(mail_skip_senders=["Billing@host.example", "@example"]), [])
+        self.assertEqual(look(mail_skip_senders=["st.example", "bill@host.example"]), [("04", False), ("05", True)])
+        self.assertIsNone(mail.read(Settings(mail_skip_senders=["host.example"]), "mail:aaaa04"))
+        self.assertTrue(mail.read(Settings(mail_chars=500), "mail:aaaa04"))
+        look(mail_query="in:inbox OR label:work")
+        self.assertEqual(self.google_calls()[-1]["flags"]["query"], "(in:inbox OR label:work) newer_than:2d")
+
     def test_reading_leaves_out_links_and_codes(self):
-        self.assertEqual(mail.read("mail:aaaa04")[1], "Pay by 30 December: [link]")
-        self.assertIsNone(mail.read("mail:aaaa06"))
+        self.assertEqual(mail.read(self.cfg, "mail:aaaa04")[1], "Pay by 30 December: [link]")
+        self.assertIsNone(mail.read(self.cfg, "mail:aaaa06"))
         self.google_says(mails=[one_mail("aaaa07", "x@example.org", "Hello", "Your PIN: 998877\r\n \r\n\r\nSee www.x.example", attachments=[{"filename": "a.pdf"}])])
-        self.assertEqual(mail.read("mail:aaaa07")[1], "Your PIN: [code]\n\nSee [link]\n\nAttachments, not opened: a.pdf")
+        self.assertEqual(mail.read(self.cfg, "mail:aaaa07")[1], "Your PIN: [code]\n\nSee [link]\n\nAttachments, not opened: a.pdf")
 
     def test_sign_in_subjects(self):
         for subject in ("Your verification code", "Reset your password", "Neues Passwort festlegen", "Dein Anmeldecode",
@@ -328,17 +370,20 @@ class MailTest(GoogleBase):
 
     def test_mail_wakes_the_model_at_most_every_three_hours(self):
         db = state_db(self.home / "state.db", [])
-        early = Settings(timezone="UTC", idea_hour=-1)
+        early = Settings(timezone="UTC", idea_hour=-1, gmail=True)
         self.store.set("mail_waiting", 1)
         self.store.set("mail_look", NOON - HOUR)
         self.assertIsNone(gate.wake_reason(self.store, db, early, NOON))
         self.assertEqual(gate.wake_reason(self.store, db, early, NOON + 2 * HOUR), "follow_up")
+        early.gmail = False
+        self.assertIsNone(gate.wake_reason(self.store, db, early, NOON + 2 * HOUR), "turned off since")
 
     def test_the_hourly_check(self):
         self.assertFalse(gate.mail_check_due(self.store, UTC, NOON), "no inbox, nothing to count")
         self.assertTrue(gate.mail_check_due(self.store, self.cfg, NOON))
         mail.check(self.store, self.cfg, NOON)
-        self.assertFalse(gate.mail_check_due(self.store, self.cfg, NOON + HOUR - 1))
+        self.assertFalse(gate.mail_check_due(self.store, self.cfg, NOON + HOUR - 60))
+        self.assertTrue(gate.mail_check_due(self.store, self.cfg, NOON + HOUR - 5), "cron came a little early")
         self.assertFalse(gate.mail_check_due(self.store, self.cfg, NOON + 11 * HOUR), "quiet hours")
 
 
@@ -356,10 +401,10 @@ class GoogleTest(GoogleBase):
 
     def test_a_ref_from_the_model_is_no_flag_either(self):
         for ref in ("mail:../x", "mail:--help", "mail:", "chat:a"):
-            self.assertIsNone(mail.read(ref))
+            self.assertIsNone(mail.read(self.cfg, ref))
         self.assertEqual(self.google_calls(), [])
         with self.assertRaisesRegex(google.GoogleError, "^Invalid id value$"):
-            mail.read("mail:ffffff")
+            mail.read(self.cfg, "mail:ffffff")
 
     def test_not_installed(self):
         (self.home / "gwscli").unlink()
@@ -378,11 +423,12 @@ class GoogleTest(GoogleBase):
                         {"summary": "Dentist", "start": at("10"), "end": at("11"), "location": "Main St", "organizer": {"self": True}},
                         {"summary": "Off", "start": {"date": "2026-12-23"}, "end": {"date": "2026-12-24"}, "status": "cancelled"}]}})
         start = self.cfg.local(NOON)
-        self.assertEqual(google.events(start, start), [
+        self.assertEqual(google.events(start, start, []), [
             {"title": "Review", "start": "2026-12-23T08:00:00Z", "end": "2026-12-23T09:00:00Z", "invited_by": "bob@example.org", "not_answered_yet": True},
             {"title": "Dentist", "start": "2026-12-23T10:00:00Z", "end": "2026-12-23T11:00:00Z", "calendar": "Me", "place": "Main St"}])
         self.assertEqual(self.google_calls()[1]["flags"]["startTime"], "2026-12-22T12:00:00", "local time, without an offset")
         self.assertEqual(len(self.google_calls()), 3, "public holidays are not asked for")
+        self.assertEqual([e["title"] for e in google.events(start, start, ["ME"])], ["Review"])
 
 
 class WakeTest(Base):
@@ -413,6 +459,16 @@ class WakeTest(Base):
         self.store.finish_run(self.store.start_run("idea", {}, start + 2 * HOUR), "", [], start + 2 * HOUR + 90)
         self.assertIsNone(self.wake(start + 5 * HOUR, cfg))
 
+    def test_look_ahead_and_ideas_can_be_turned_off(self):
+        self.store.mark_seen({"a": 1})
+        self.store.set("has_memory", True)
+        self.assertEqual(self.wake(), "follow_up")
+        for off in ({"look_ahead": False}, {"hindsight": False}):
+            self.assertIsNone(self.wake(cfg=Settings(timezone="UTC", **off)))
+        self.store.set("has_memory", False)
+        self.assertEqual(self.wake(NOON + 4 * HOUR), "idea")
+        self.assertIsNone(self.wake(NOON + 4 * HOUR, Settings(timezone="UTC", note_kinds=["answer"])))
+
     def test_a_dead_idea_run_is_made_up_for_once(self):
         self.store.mark_seen({"a": 1})
         start = NOON + 3 * HOUR
@@ -435,12 +491,12 @@ class WakeTest(Base):
 
 
 class ObjectionTest(Base):
-    def object(self, **over):
+    def object(self, cfg=UTC, **over):
         draft = gate.Draft(**{
             "kind": "heads_up", "text": "Your domain example.org expires on 2 January, renewal is off.",
             "why_now": "ten days are left to renew it", "source": "memory", "topic": "example.org", **over,
         })
-        return gate.objection(self.store, draft, {"memory", "https://a.example/x"}, NOON)
+        return gate.objection(self.store, cfg, draft, {"memory", "https://a.example/x"}, NOON)
 
     def test_good_note_passes(self):
         self.assertIsNone(self.object())
@@ -461,6 +517,18 @@ class ObjectionTest(Base):
         self.assertIn("does not want", self.object())
         self.store.set("muted", ["renewal"])
         self.assertIn("muted", self.object())
+
+    def test_stop_never_runs_out(self):
+        self.queue("Something else entirely", at=NOON - 400 * 86400, topic="example.org", state="sent", sent_at=1, verdict="stop")
+        self.assertIn("does not want", self.object(cfg=Settings(repeat_days=1)))
+
+    def test_limits_from_the_settings(self):
+        self.assertIn("turned off", self.object(cfg=Settings(note_kinds=["idea"])))
+        self.assertIn("100 characters", self.object(cfg=Settings(note_length=100), text="x" * 101))
+        self.queue("Something about backups", at=NOON - HOUR, thread_id=4)
+        self.assertIn("less than 48 hours", self.object(thread_id=4))
+        self.assertIsNone(self.object(cfg=Settings(thread_gap_hours=1), thread_id=4))
+        self.assertIn("waiting already", self.object(cfg=Settings(waiting_notes=1)))
 
     def test_one_idea_per_topic(self):
         self.queue("Use a wildcard record", kind="idea", topic="example.org", state="expired")
@@ -492,6 +560,7 @@ class SpeakTest(Base):
         self.queue(at=NOON - 60)
         self.assertIsNone(self.next(active=NOON - 30))
         self.assertIsNotNone(self.next(NOON + 4 * HOUR, active=NOON + 4 * HOUR - 30))
+        self.assertIsNotNone(self.next(active=NOON - 90, cfg=Settings(timezone="UTC", busy_minutes=1)))
 
     def test_a_chat_after_the_note_is_reviewed_first(self):
         self.queue(at=NOON - 2 * HOUR)
@@ -514,6 +583,8 @@ class SpeakTest(Base):
         self.assertEqual(gate.daily_limit(self.store, UTC, NOON), 1)
         self.store.record_verdict(1, "used", "")
         self.assertEqual(gate.daily_limit(self.store, UTC, NOON), 3)
+        self.store.write("UPDATE notes SET verdict=''")
+        self.assertEqual([gate.daily_limit(self.store, Settings(ignored_notes=n), NOON) for n in (0, 4, 6)], [3, 1, 3])
 
 
 class ScriptTest(Base):
@@ -676,10 +747,10 @@ class RunTest(GoogleBase):
     def test_the_check_stops_asking_after_three_bad_notes(self):
         self.call("begin")
         self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "No."}
-        for _ in range(check.MAX_FAILED):
+        for _ in range(UTC.failed_checks):
             self.assertFalse(self.offer()["queued"])
         self.assertIn("sends no more", self.offer()["held_back_because"])
-        self.assertEqual(len(self.asked), check.MAX_FAILED)
+        self.assertEqual(len(self.asked), UTC.failed_checks)
 
     def test_a_check_that_cannot_run_holds_nothing_back_but_shows(self):
         self.call("begin")
@@ -849,6 +920,26 @@ class RunTest(GoogleBase):
         self.assertIn("Dentist", self.call("begin")["about_the_user"])
         self.assertEqual(self.store.get("memory_error"), "")
 
+    def test_the_user_can_steer_a_run(self):
+        self.cfg = Settings(timezone="UTC", extra_instructions="Write in German.", blocked_tools=["web_search", "afterthought_github", "afterthought_done"],
+                            look_ahead=False, late_thoughts=False, idea_angles=["one", "two"], lookups_per_run=1, look_ahead_days=5)
+        self.with_google()
+        self.google_says(list_calendars={"calendars": [{"id": "me"}]}, events={"me": {"events": [{"summary": "x", "start": {"date": "2026-12-23"}}]}})
+        got = self.call("begin")
+        self.assertTrue(got["instructions"].endswith("Write in German."))
+        self.assertIsNone(got["look_ahead"])
+        self.assertEqual((got["late_thoughts"], got["limits"]["web_lookups"], FakeHindsight.calls), ([], 1, []))
+        for name in ("web_search", "afterthought_github"):
+            self.assertIn("turned", self.tools.guard(tool_name=name)["message"])
+        self.assertIsNone(self.tools.guard(tool_name="afterthought_done"), "a run has to be able to end")
+        self.cfg.google_calendar = True
+        self.store.set("lookahead_day", "")
+        self.assertIn("next 5 days", self.call("begin")["instructions"])
+        for angle in ("one", "two", "one"):
+            self.store.set("next_mode", "idea")
+            self.assertEqual(self.call("begin")["angle"], angle)
+            self.call("done", summary="ok")
+
     def test_two_runs_at_once_keep_their_sources_apart(self):
         self.store.set("next_mode", "idea")
         page = json.dumps({"results": [{"url": "https://a.example", "content": "text", "error": None}]})
@@ -867,7 +958,7 @@ class RunTest(GoogleBase):
         self.assertIsNone(self.tools.guard(tool_name="web_search"))
         for name in ("terminal", "write_file", "mobile_reminder_create", "mcp__x__delete", "session_search"):
             self.assertEqual(self.tools.guard(tool_name=name)["action"], "block")
-        for _ in range(tools.MAX_LOOKUPS):
+        for _ in range(UTC.lookups_per_run):
             last = self.tools.guard(tool_name="web_extract")
         self.assertIn("No lookups left", last["message"])
         self.assertIsNone(self.tools.guard(tool_name="afterthought_done"))
@@ -941,6 +1032,20 @@ class CronTest(Base):
             self.assertIn("got no answer: HTTP 524", commands.run([]))
         self.store.set("check_error", "no credits")
         self.assertIn("was not checked: no credits", commands.run([]))
+
+    def test_settings_are_shown_with_what_does_not_fit(self):
+        commands, raw = Commands(self.ctx), {}
+        with mock.patch("afterthought_core.settings.configured", lambda: raw):
+            self.assertIn("at its default", commands.run(["settings"]))
+            commands.run(["setup", "telegram:1"])
+            self.assertNotIn("Setting", commands.run([]))
+            raw |= {"gap_minutes": 9999, "speak_schedule": "0 * * * *"}
+            self.assertIn("gap_minutes: 1440 (default 90)", commands.run(["settings"]))
+            self.assertIn("Setting gap_minutes: 9999 is outside", commands.run([]))
+            self.assertIn("Run: afterthought setup telegram:1", commands.run([]))
+            commands.run(["setup", "telegram:1"])
+            self.assertNotIn("not in use yet", commands.run([]))
+            self.assertEqual(next(j for j in self.jobs if j["name"] == JOB_SPEAK)["schedule"], "0 * * * *")
 
     def test_a_database_from_0_1_gets_the_new_column(self):
         old = self.home / "old.db"

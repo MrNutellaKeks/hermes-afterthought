@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .settings import Settings
+
 # Rows Hermes writes into a chat itself: they carry the user role but nobody typed them.
 SYNTHETIC = ("[IMPORTANT:", "[Cron delivery:", "[SYSTEM", "You've reached the maximum number of tool-calling")
 MESSAGE_CHARS = 700
-CHAT_CHARS = 6000
-FIRST_LOOK_DAYS = 7
 HITS, QUOTES, QUOTE_CHARS = 6, 2, 280
 WORD = re.compile(r"[^\W_]{3,}")
 JSON_MARK = "\x00json:"  # how Hermes stores a message made of parts
@@ -29,13 +29,13 @@ class Chat:
     last_at: float
     lines: list[tuple[str, float, str]]  # (role, time, text)
 
-    def excerpt(self) -> str:
+    def excerpt(self, limit: int) -> str:
         """The newest lines that fit, oldest first."""
         kept: list[str] = []
         size = 0
         for role, _, text in reversed(self.lines):
             line = f"{role}: {text}"
-            if kept and size + len(line) > CHAT_CHARS:
+            if kept and size + len(line) > limit:
                 kept.append("(earlier messages left out)")
                 break
             kept.append(line)
@@ -85,35 +85,34 @@ def last_user_activity(path: Path, skip_sources: list[str], now: float) -> float
     return 0.0
 
 
-def finished(
-    path: Path, seen: dict[str, int], skip_sources: list[str], now: float, settle_minutes: int, limit: int = 6
-) -> list[Chat]:
+def finished(path: Path, seen: dict[str, int], cfg: Settings, now: float, limit: int = 0) -> list[Chat]:
     """Chats with new words from the user that have gone quiet, most recent first."""
-    marks = ",".join("?" * len(skip_sources)) or "''"
+    marks = ",".join("?" * len(cfg.skip_sources)) or "''"
+    oldest = now - cfg.first_look_days * 86400
     chats: list[Chat] = []
     with closing(_open(path)) as db:
         heads = db.execute(
             f"""SELECT s.id, s.title, s.source, MAX(m.id) AS last_id, MAX(m.timestamp) AS last_at
                 FROM messages m JOIN sessions s ON s.id=m.session_id
                 WHERE m.timestamp>? AND s.source NOT IN ({marks}) GROUP BY s.id ORDER BY last_at DESC""",
-            (now - FIRST_LOOK_DAYS * 86400, *skip_sources),
+            (oldest, *cfg.skip_sources),
         ).fetchall()
         for head in heads:
             floor = seen.get(head["id"], 0)
-            if head["last_id"] <= floor or head["last_at"] > now - settle_minutes * 60:
+            if head["last_id"] <= floor or head["last_at"] > now - cfg.settle_minutes * 60:
                 continue
             rows = db.execute(
                 """SELECT id, role, content, timestamp, display_kind FROM messages
                    WHERE session_id=? AND id>? AND timestamp>? AND role IN ('user','assistant') AND content<>''
                    ORDER BY id""",
-                (head["id"], floor, now - FIRST_LOOK_DAYS * 86400),
+                (head["id"], floor, oldest),
             ).fetchall()
             lines = _turns(rows)
             if any(role == "user" for role, _, _ in lines):
                 chats.append(
                     Chat(head["id"], head["title"] or "", head["source"], head["last_id"], head["last_at"], lines)
                 )
-            if len(chats) >= limit:
+            if len(chats) >= (limit or cfg.chats_per_run):
                 break
     return chats
 

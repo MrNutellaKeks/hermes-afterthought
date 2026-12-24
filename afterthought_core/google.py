@@ -75,10 +75,13 @@ def _trouble(text: str) -> str:
     return (lines[0] if lines else "gwscli failed without a message")[:200]
 
 
-def events(start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """What is in the user's calendars between two local times, without what they declined."""
+def events(start: datetime, end: datetime, skip: list[str]) -> list[dict[str, Any]]:
+    """What is in the user's calendars between two local times, without what they declined and calendars they skip."""
+    skipped = {s.lower() for s in skip}
     calendars = [
-        c for c in call("calendar", "list_calendars").get("calendars") or [] if not str(c.get("id")).endswith(MADE_BY_GOOGLE)
+        c for c in call("calendar", "list_calendars").get("calendars") or []
+        if not str(c.get("id")).endswith(MADE_BY_GOOGLE)
+        and not skipped & {str(c.get("id")).lower(), str(c.get("summary") or "").strip().lower()}
     ]
     found = []
     for calendar in calendars[:MAX_CALENDARS]:

@@ -16,13 +16,19 @@ HELP = """/afterthought             what it is doing
 /afterthought threads     what it keeps an eye on
 /afterthought now [idea]  run right away
 /afterthought google      how to connect Gmail and Google Calendar, and whether it works
+/afterthought settings    what you changed, and what does not fit
 /afterthought off | on    pause and resume
 /afterthought mute <topic> | unmute <topic>
 /afterthought <number> used | known | outdated | stop
 /afterthought remove      delete its jobs"""
 
 
+DOCS = "https://github.com/MrNutellaKeks/hermes-afterthought/blob/main/docs"
+
+
 def _memory(store: Store, cfg: settings.Settings) -> str:
+    if not cfg.hindsight:
+        return "Hindsight: turned off in the settings."
     memory = Hindsight.connect(cfg)
     if memory is None:
         return "Hindsight: not set up. Works without, but there is no daily look ahead."
@@ -81,6 +87,7 @@ class Commands:
         jobs.setup(self.ctx, deliver)
         store, cfg = self.store(), settings.load()
         store.set("has_memory", Hindsight.connect(cfg) is not None)
+        store.set("schedules", [cfg.think_schedule, cfg.speak_schedule])
         store.set("paused", False)
         return (
             f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day, never between "
@@ -107,7 +114,7 @@ class Commands:
         for key, (name, _) in GOOGLE.items():
             if getattr(cfg, key):
                 lines.append(f"{name}: {store.get(f'{key}_error') or 'on'}.")
-        if cfg.calendar and self.ctx.has_plugin(MOBILE_PLUGIN):
+        if (cfg.phone_calendar or cfg.phone_reminders) and self.ctx.has_plugin(MOBILE_PLUGIN):
             lines.append(f"Calendar and reminders on the phone: {self._agenda(store)}")
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
@@ -115,6 +122,9 @@ class Commands:
             lines.append(f"The last source check did not work, so its note was not checked: {store.get('check_error')}")
         if store.get("muted"):
             lines.append(f"Muted: {', '.join(store.get('muted'))}")
+        if store.get("schedules", [cfg.think_schedule, cfg.speak_schedule]) != [cfg.think_schedule, cfg.speak_schedule]:
+            lines.append(f"The schedules in the settings are not in use yet. Run: afterthought setup {found[JOB_SPEAK].get('deliver')}")
+        lines += [f"Setting {p}" for p in settings.problems(settings.configured())]
         return "\n".join(lines)
 
     def _agenda(self, store: Store) -> str:
@@ -123,6 +133,13 @@ class Commands:
         if store.get("has_agenda"):
             return "shared."
         return "not shared. In the Hermes app: Settings, Device Access."
+
+    def _do_settings(self, rest: list[str], here: str) -> str:
+        shown = lambda v: json.dumps(v, ensure_ascii=False)  # noqa: E731
+        lines = [f"{k}: {shown(mine)} (default {shown(default)})" for k, (mine, default) in settings.load().changed().items()]
+        lines = ["You changed:", *lines] if lines else ["Everything is at its default."]
+        lines += [f"Does not fit: {p}" for p in settings.problems(settings.configured())]
+        return "\n".join([*lines, "Change them under Settings, Plugins, or with: hermes plugins config afterthought", f"{DOCS}/settings.md"])
 
     def _do_google(self, rest: list[str], here: str) -> str:
         cfg, lines, failed = settings.load(), [], False
@@ -196,7 +213,7 @@ class Commands:
     # -- terminal --------------------------------------------------------------
 
     def argparse(self, parser: Any) -> None:
-        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, on, off, mute, remove")
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, remove")
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:

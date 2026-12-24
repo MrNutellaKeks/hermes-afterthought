@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field, fields
 from datetime import datetime, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 from . import PLUGIN
@@ -28,53 +28,103 @@ def data_dir(home: Path | None = None) -> Path:
     return path
 
 
+KINDS = ("heads_up", "answer", "prepared", "follow_up", "idea")  # also the order in which they are sent
+CATEGORIES = ("promotions", "social", "forums", "updates")  # Gmail's own sorting
+YES, NO = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
+
+
+def _number(default: int, low: int, high: int) -> Any:
+    return field(default=default, metadata={"range": (low, high)})
+
+
+def _names(*default: str, choices: tuple[str, ...] = ()) -> Any:
+    return field(default_factory=lambda: list(default), metadata={"choices": choices})
+
+
+def _clock(default: str) -> Any:
+    return field(default=default, metadata={"clock": True})
+
+
 @dataclass
 class Settings:
-    notes_per_day: int = 3
-    gap_minutes: int = 90
-    quiet_start: str = "22:00"
-    quiet_end: str = "08:00"
-    idea_hour: int = 15
-    ideas_per_day: int = 1
-    runs_per_day: int = 12
-    settle_minutes: int = 20
+    """Everything a user can change. docs/settings.md explains each one, a test keeps it and plugin.yaml in step."""
+
+    # notes
+    notes_per_day: int = _number(3, 0, 50)
+    gap_minutes: int = _number(90, 0, 1440)
+    quiet_start: str = _clock("22:00")
+    quiet_end: str = _clock("08:00")
+    note_kinds: list[str] = _names(*KINDS, choices=KINDS)
+    note_length: int = _number(700, 100, 3000)
+    note_expires_hours: int = _number(36, 1, 336)
+    waiting_notes: int = _number(3, 1, 20)
+    repeat_days: int = _number(45, 1, 365)
+    thread_gap_hours: int = _number(48, 0, 720)
+    busy_minutes: int = _number(10, 0, 240)
+    busy_hold_hours: int = _number(3, 0, 48)
+    ignored_notes: int = _number(5, 0, 50)
+    # runs
+    runs_per_day: int = _number(12, 0, 96)
+    settle_minutes: int = _number(20, 1, 1440)
+    chats_per_run: int = _number(6, 1, 20)
+    chat_chars: int = _number(6000, 1000, 30000)
+    first_look_days: int = _number(7, 1, 60)
+    lookups_per_run: int = _number(25, 0, 200)
+    extra_instructions: str = ""
+    think_schedule: str = "7,37 * * * *"
+    speak_schedule: str = "*/10 * * * *"
+    # ideas
+    idea_hour: int = _number(15, -1, 23)
+    ideas_per_day: int = _number(1, 0, 10)
+    idea_gap_minutes: int = _number(120, 0, 1440)
+    idea_angles: list[str] = _names()
+    # look ahead
+    look_ahead: bool = True
+    look_ahead_days: int = _number(3, 1, 14)
+    # source check
     fact_check: bool = True
-    calendar: bool = True
+    news_days: int = _number(30, 1, 365)
+    failed_checks: int = _number(3, 1, 20)
+    # mail
     gmail: bool = False
+    mail_query: str = "in:inbox"
+    mail_check_minutes: int = _number(60, 10, 1440)
+    mail_gap_minutes: int = _number(180, 0, 1440)
+    mails_per_run: int = _number(25, 1, 50)
+    mail_chars: int = _number(6000, 500, 30000)
+    mail_newsletters: list[str] = _names("promotions", "social", "forums", choices=CATEGORIES)
+    mail_skip_senders: list[str] = _names()
+    # calendar
     google_calendar: bool = False
-    timezone: str = ""
-    skip_sources: list[str] = field(
-        default_factory=lambda: ["cron", "subagent", "oneshot", "a2a", "api_server", "tool"]
-    )
+    skip_calendars: list[str] = _names()
+    phone_calendar: bool = True
+    phone_reminders: bool = True
+    # memory
+    hindsight: bool = True
+    late_thoughts: bool = True
     hindsight_url: str = ""
     hindsight_bank: str = ""
+    # reach
+    skip_sources: list[str] = _names("cron", "subagent", "oneshot", "a2a", "api_server", "tool")
+    blocked_tools: list[str] = _names()
+    extra_tools: list[str] = _names()
     gh_config_dir: str = ""
-    extra_tools: list[str] = field(default_factory=list)
+    timezone: str = field(default="", metadata={"zone": True})
 
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "Settings":
-        """Known keys of the right type; anything else keeps its default."""
-        values: dict[str, Any] = {}
-        for f in fields(cls):
-            if raw is None or f.name not in raw or raw[f.name] is None:
-                continue
-            default = getattr(cls(), f.name)
-            value = raw[f.name]
-            if isinstance(default, bool):
-                values[f.name] = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "yes", "on")
-                continue
-            try:
-                values[f.name] = [str(v) for v in value] if isinstance(default, list) else type(default)(value)
-            except (TypeError, ValueError):
-                continue
-        return cls(**values)
+        """What can be used of a mapping. Anything else keeps its default, problems() says what."""
+        return cls(**{k: value for k, (value, _) in _read(raw).items()})
+
+    def changed(self) -> dict[str, tuple[Any, Any]]:
+        """The settings that differ from their default, as (value, default)."""
+        plain = Settings()
+        pairs = {f.name: (getattr(self, f.name), getattr(plain, f.name)) for f in fields(self)}
+        return {k: (mine, default) for k, (mine, default) in pairs.items() if mine != default}
 
     def tz(self) -> tzinfo | None:
         """The configured zone, or None for the machine's own."""
-        try:
-            return ZoneInfo(self.timezone) if self.timezone else None
-        except (KeyError, ValueError, OSError):
-            return None
+        return _zone(self.timezone) if self.timezone else None
 
     def local(self, ts: float) -> datetime:
         return datetime.fromtimestamp(ts, self.tz()).astimezone(self.tz())
@@ -85,23 +135,78 @@ class Settings:
     def is_quiet(self, ts: float) -> bool:
         now = self.local(ts)
         minute = now.hour * 60 + now.minute
-        start, end = _minutes(self.quiet_start, 22 * 60), _minutes(self.quiet_end, 8 * 60)
-        if start == end:
+        start, end = _minutes(self.quiet_start), _minutes(self.quiet_end)
+        if start is None or end is None or start == end:
             return False
         return start <= minute < end if start < end else minute >= start or minute < end
 
 
-def _minutes(text: str, fallback: int) -> int:
+def _zone(name: str) -> tzinfo | None:
     try:
-        hour, _, minute = text.partition(":")
-        value = int(hour) * 60 + int(minute or 0)
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def problems(raw: dict[str, Any] | None) -> list[str]:
+    """What is wrong with the settings in config.yaml, one line each."""
+    known = {f.name for f in fields(Settings)}
+    unknown = [f"{key}: there is no such setting" for key in raw or {} if key not in known]
+    return [f"{key}: {trouble}" for key, (_, trouble) in _read(raw).items() if trouble] + unknown
+
+
+def _read(raw: dict[str, Any] | None) -> dict[str, tuple[Any, str]]:
+    """The known keys of a mapping, each as a usable value and what had to be changed about it."""
+    plain = Settings()
+    return {
+        f.name: _fit(raw[f.name], getattr(plain, f.name), f.metadata) for f in fields(Settings)
+        if raw and raw.get(f.name) is not None
+    }
+
+
+def _fit(value: Any, default: Any, rule: Mapping[str, Any]) -> tuple[Any, str]:
+    if isinstance(default, bool):
+        word = str(value).strip().lower()
+        return (word in YES, "") if word in YES + NO else (default, f"{value!r} is neither true nor false, using {default}")
+    if isinstance(default, int):
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return default, f"{value!r} is not a number, using {default}"
+        low, high = rule["range"]
+        kept = min(max(number, low), high)
+        return kept, "" if kept == number else f"{number} is outside {low} to {high}, using {kept}"
+    if isinstance(default, list):
+        if isinstance(value, str):  # typed into a terminal without the brackets
+            value = value.split(",")
+        if not isinstance(value, (list, tuple)):
+            return default, f"{value!r} is not a list, using the default"
+        items = [item for v in value if (item := str(v).strip())]
+        choices = rule["choices"]
+        strange = [i for i in items if choices and i not in choices]
+        return [i for i in items if i not in strange], (
+            f"{', '.join(strange)} left out, possible are {', '.join(choices)}" if strange else ""
+        )
+    text = str(value).strip()
+    if rule.get("clock") and _minutes(text) is None:
+        return default, f"{text!r} is not a time like 22:30, using {default}"
+    if rule.get("zone") and text and _zone(text) is None:
+        return default, f"{text!r} is not a time zone like Europe/Berlin, using the machine's own"
+    return text, ""
+
+
+def _minutes(text: str) -> int | None:
+    """Minutes after midnight. YAML reads an unquoted 22:30 as the number 1350, which means the same."""
+    hour, colon, minute = text.partition(":")
+    try:
+        value = int(hour) * 60 + int(minute) if colon else int(hour) * (60 if int(hour) < 24 else 1)
     except ValueError:
-        return fallback
-    return value if 0 <= value < 24 * 60 else fallback
+        return None
+    return value if 0 <= value < 24 * 60 and (not colon or 0 <= int(minute) < 60) else None
 
 
-def _from_config() -> dict[str, Any] | None:
-    """The plugin's settings from config.yaml, or None where Hermes cannot be imported."""
+def configured() -> dict[str, Any] | None:
+    """The plugin's settings as they stand in config.yaml, or None where Hermes cannot be imported."""
     try:
         from hermes_cli.config import load_config_readonly
 
@@ -110,14 +215,15 @@ def _from_config() -> dict[str, Any] | None:
         return None
     entry = ((config.get("plugins") or {}).get("entries") or {}).get(PLUGIN) or {}
     raw = dict(entry.get("settings") or {})
-    raw["timezone"] = raw.get("timezone") or str(config.get("timezone") or "")
+    if not raw.get("timezone") and config.get("timezone"):
+        raw["timezone"] = str(config["timezone"])
     return raw
 
 
 def load(home: Path | None = None) -> Settings:
     """Settings from config.yaml. The last good copy is kept for processes that cannot read it."""
     snapshot = data_dir(home) / "settings.json"
-    raw = _from_config()
+    raw = configured()
     if raw is None:
         try:
             raw = json.loads(snapshot.read_text(encoding="utf-8"))

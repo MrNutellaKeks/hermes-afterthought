@@ -23,21 +23,55 @@ provides_hooks:
   - post_tool_call
   - transform_llm_output
 config_schema:
-  notes_per_day: {type: int, default: 3, label: Notes per day, description: "Most notes sent in one day, ideas included."}
-  gap_minutes: {type: int, default: 90, label: Minutes between notes, description: "Shortest time between two notes."}
-  quiet_start: {type: str, default: "22:00", label: Quiet hours start, description: "HH:MM. Nothing is sent and nothing runs in quiet hours."}
-  quiet_end: {type: str, default: "08:00", label: Quiet hours end, description: "HH:MM."}
-  idea_hour: {type: int, default: 15, label: Idea hour, description: "Hour (0-23) from which the daily idea run may start. -1 turns ideas off."}
-  ideas_per_day: {type: int, default: 1, label: Ideas per day, description: "Idea runs in one day, two hours apart. They are the most expensive runs."}
-  runs_per_day: {type: int, default: 12, label: Runs per day, description: "Most model runs in one day."}
-  settle_minutes: {type: int, default: 20, label: Settle minutes, description: "A chat counts as finished after this many quiet minutes."}
-  fact_check: {type: bool, default: true, label: Check notes against their source, description: "A small extra model call compares each note with its source before it is sent."}
-  calendar: {type: bool, default: true, label: Calendar and reminders on the phone, description: "Look at the next three days once a day, if the Hermes mobile app shares them."}
-  gmail: {type: bool, default: false, label: Gmail, description: "Read new mail through Google's gwscli. Read-only. Senders, subjects and opened mails go to your model. See /afterthought google."}
-  google_calendar: {type: bool, default: false, label: Google Calendar, description: "Look at the next three days once a day through Google's gwscli. Read-only."}
-  timezone: {type: str, default: "", label: Time zone, description: "IANA name. Empty uses the Hermes time zone."}
-  skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: Skipped session sources, description: "Session sources that are never read."}
-  hindsight_url: {type: str, default: "", label: Hindsight URL, description: "Empty uses what the Hindsight memory plugin uses."}
-  hindsight_bank: {type: str, default: "", label: Hindsight bank, description: "Empty uses what the Hindsight memory plugin uses."}
-  gh_config_dir: {type: str, default: "", label: GitHub CLI config folder, description: "Only needed when gh is signed in with a non-default GH_CONFIG_DIR."}
-  extra_tools: {type: list, default: [], label: Extra allowed tools, description: "More tool names a run may call. Only add tools that read."}
+  notes_per_day: {type: int, default: 3, label: "Notes: per day", description: "Most notes in one day. Of several ideas a day only the first counts."}
+  gap_minutes: {type: int, default: 90, label: "Notes: minutes between two", description: "Shortest time between two notes."}
+  quiet_start: {type: str, default: "22:00", label: "Notes: quiet hours start", description: "HH:MM. Nothing is sent and no model runs in quiet hours."}
+  quiet_end: {type: str, default: "08:00", label: "Notes: quiet hours end", description: "HH:MM. The same time as the start turns quiet hours off."}
+  note_kinds: {type: list, default: [heads_up, answer, prepared, follow_up, idea], label: "Notes: kinds", description: "Remove the kinds you do not want."}
+  note_length: {type: int, default: 700, label: "Notes: longest length", description: "Characters, 100 to 3000."}
+  note_expires_hours: {type: int, default: 36, label: "Notes: hours until a note expires", description: "A note that could not be sent by then is dropped."}
+  waiting_notes: {type: int, default: 3, label: "Notes: waiting at most", description: "New ones are refused while this many wait to be sent."}
+  repeat_days: {type: int, default: 45, label: "Notes: days without repeats", description: "How far back a note is compared with earlier ones."}
+  thread_gap_hours: {type: int, default: 48, label: "Notes: hours between two on one thread", description: "0 allows them right after each other."}
+  busy_minutes: {type: int, default: 10, label: "Notes: minutes to wait after your last message", description: "So that no note arrives in the middle of a chat."}
+  busy_hold_hours: {type: int, default: 3, label: "Notes: longest wait for a chat to end, in hours", description: "After that the note is sent anyway."}
+  ignored_notes: {type: int, default: 5, label: "Notes: unanswered ones until it slows down", description: "After this many in a row without a reaction it sends one a day. 0 turns this off."}
+  runs_per_day: {type: int, default: 12, label: "Runs: per day", description: "Most model runs in one day. The main lever for cost."}
+  settle_minutes: {type: int, default: 20, label: "Runs: quiet minutes until a chat counts as finished"}
+  chats_per_run: {type: int, default: 6, label: "Runs: finished chats read at once"}
+  chat_chars: {type: int, default: 6000, label: "Runs: characters per chat", description: "The newest part of a longer chat."}
+  first_look_days: {type: int, default: 7, label: "Runs: days to look back at first", description: "Older chats are only found by searching."}
+  lookups_per_run: {type: int, default: 25, label: "Runs: web searches and pages", description: "Most of them in one run."}
+  extra_instructions: {type: str, default: "", label: "Runs: your own instructions", description: "For example: write in German, no notes about work on weekends."}
+  think_schedule: {type: str, default: "7,37 * * * *", label: "Runs: how often it checks for work", description: "Cron expression. Checking is free. Run setup again after a change."}
+  speak_schedule: {type: str, default: "*/10 * * * *", label: "Notes: how often it may send", description: "Cron expression. Run setup again after a change."}
+  idea_hour: {type: int, default: 15, label: "Ideas: from this hour", description: "0 to 23, outside quiet hours. -1 turns ideas off."}
+  ideas_per_day: {type: int, default: 1, label: "Ideas: per day", description: "Each one is a run of its own, the most expensive kind."}
+  idea_gap_minutes: {type: int, default: 120, label: "Ideas: minutes between two"}
+  idea_angles: {type: list, default: [], label: "Ideas: your own starting points", description: "A list of sentences, used in turn. Empty uses the built-in seven."}
+  look_ahead: {type: bool, default: true, label: "Look ahead: ask Hindsight once a day", description: "One long question about the next days."}
+  look_ahead_days: {type: int, default: 3, label: "Look ahead: days", description: "For Hindsight and for the calendars."}
+  fact_check: {type: bool, default: true, label: "Check: compare each note with its source", description: "A small extra model call before a note is queued."}
+  news_days: {type: int, default: 30, label: "Check: days something may be called new"}
+  failed_checks: {type: int, default: 3, label: "Check: failed notes until a run gives up"}
+  gmail: {type: bool, default: false, label: "Mail: read Gmail", description: "Through Google's gwscli, read-only. Senders, subjects and opened mails go to your model. See /afterthought google."}
+  mail_query: {type: str, default: "in:inbox", label: "Mail: which mail counts as new", description: "A Gmail search, for example: in:inbox -from:shop.example"}
+  mail_check_minutes: {type: int, default: 60, label: "Mail: minutes between two counts", description: "Free, no model. Not more often than it checks for work."}
+  mail_gap_minutes: {type: int, default: 180, label: "Mail: minutes between two runs for mail", description: "A run for another reason also looks at new mail."}
+  mails_per_run: {type: int, default: 25, label: "Mail: subjects shown to a run", description: "The newest ones, 50 at most."}
+  mail_chars: {type: int, default: 6000, label: "Mail: characters of an opened mail"}
+  mail_newsletters: {type: list, default: [promotions, social, forums], label: "Mail: Gmail categories that never start a run", description: "Possible: promotions, social, forums, updates."}
+  mail_skip_senders: {type: list, default: [], label: "Mail: senders it never sees", description: "Addresses or whole domains."}
+  google_calendar: {type: bool, default: false, label: "Calendar: read Google Calendar", description: "Once a day, through Google's gwscli, read-only."}
+  skip_calendars: {type: list, default: [], label: "Calendar: Google calendars to leave out", description: "By name."}
+  phone_calendar: {type: bool, default: true, label: "Calendar: read the calendar on the phone", description: "If the Hermes mobile app shares it."}
+  phone_reminders: {type: bool, default: true, label: "Calendar: read reminders on the phone", description: "If the Hermes mobile app shares them."}
+  hindsight: {type: bool, default: true, label: "Hindsight: use it", description: "If the Hindsight memory plugin is set up."}
+  late_thoughts: {type: bool, default: true, label: "Hindsight: pick up late Thoughts", description: "Thoughts that were written after a chat had ended."}
+  hindsight_url: {type: str, default: "", label: "Hindsight: address", description: "Empty uses what the Hindsight memory plugin uses."}
+  hindsight_bank: {type: str, default: "", label: "Hindsight: bank", description: "Empty uses what the Hindsight memory plugin uses."}
+  skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: "Access: kinds of chats it never reads", description: "For example discord, if others write there."}
+  blocked_tools: {type: list, default: [], label: "Access: tools a run may not use", description: "For example web_search or afterthought_github."}
+  extra_tools: {type: list, default: [], label: "Access: more tools a run may use", description: "This opens the read-only guard. Only add tools that cannot change anything."}
+  gh_config_dir: {type: str, default: "", label: "Access: folder of the GitHub sign-in", description: "Only when gh is signed in with its own GH_CONFIG_DIR."}
+  timezone: {type: str, default: "", label: "Time zone", description: "For example Europe/Berlin. Empty uses the one of Hermes."}

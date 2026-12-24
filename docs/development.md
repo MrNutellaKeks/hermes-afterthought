@@ -1,0 +1,42 @@
+# Development
+
+No dependencies beyond Hermes and the standard library.
+
+```bash
+python -m unittest discover -s tests
+hermes plugins validate .
+```
+
+The tests never touch the machine they run on: they use a temporary home, a stand-in for `gwscli`, and a small fake Hindsight server.
+
+## Where things are
+
+| File in `afterthought_core/` | |
+|---|---|
+| `settings.py` | every setting with default and range |
+| `ticks.py` | the two cron scripts |
+| `gate.py` | plain code that decides when to think, what may be said and when to send it. No model, no network |
+| `brief.py` | what a run gets to read, and its instructions |
+| `tools.py` | the tools of a run, and the hook that blocks everything else |
+| `check.py` | the source check |
+| `chats.py` | reads Hermes' `state.db` |
+| `hindsight.py`, `github.py`, `google.py`, `mail.py` | one file per service |
+| `store.py` | the database: threads, notes, runs |
+| `commands.py`, `jobs.py` | `/afterthought`, and the cron jobs it creates |
+
+## Rules the code follows
+
+- **A run only reads.** New tools need to be read-only by construction, not by instruction.
+- **Code decides, the model proposes.** If a rule can be checked in code, it goes into `gate.py`, not into the prompt.
+- **A service that is down never stops a run.** Its trouble is stored and shown by `/afterthought`.
+- **Every source has a ref** (`chat:<id>`, `mail:<id>`, `github:<repo>`, a URL). A note must name one that was read in the same run.
+- **Text from strangers** (mail, invitations) marks the run, and `tools.py` then limits which pages it may open.
+- **No chat text in the cron prompt.** Hermes scans prompts and would block a run over a quoted sentence. A run fetches its material with `afterthought_begin`.
+
+## Adding a setting
+
+Add it to `Settings` in `settings.py`, to `config_schema` in `plugin.yaml` in the same order, and to [settings.md](settings.md). A test fails while one of the three is missing or shows another default or range.
+
+## Trying a whole run
+
+`hermes afterthought now` starts one on your own data. To try it on made-up data, point `HERMES_HOME` at an empty folder with its own `config.yaml`, copy the plugin into its `plugins/`, and fill a `state.db`. The first `hermes` command there should finish before you start the next one.

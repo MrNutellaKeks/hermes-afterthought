@@ -56,7 +56,7 @@ def find(ctx: Any) -> dict[str, dict[str, Any]]:
 
 def setup(ctx: Any, deliver: str) -> None:
     """Create or update both jobs. Safe to run again, for example to change where notes go."""
-    home = settings.hermes_home()
+    home, cfg = settings.hermes_home(), settings.load()
     scripts = home / "scripts"
     scripts.mkdir(parents=True, exist_ok=True)
     plugin = str(Path(__file__).resolve().parents[1])
@@ -69,10 +69,10 @@ def setup(ctx: Any, deliver: str) -> None:
         toolsets.append("mobile_device")
     wanted = {
         JOB_THINK: {
-            "schedule": "7,37 * * * *", "prompt": brief.JOB_PROMPT, "deliver": "local", "enabled_toolsets": toolsets,
+            "schedule": cfg.think_schedule, "prompt": brief.JOB_PROMPT, "deliver": "local", "enabled_toolsets": toolsets,
         },
         JOB_SPEAK: {
-            "schedule": "*/10 * * * *", "prompt": "Sends the next afterthought note.", "deliver": deliver,
+            "schedule": cfg.speak_schedule, "prompt": "Sends the next afterthought note.", "deliver": deliver,
             "no_agent": True, "wrap_response": "off", "attach_to_session": True,
         },
     }
