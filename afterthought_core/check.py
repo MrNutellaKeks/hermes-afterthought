@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import logging
 import re
-from datetime import date
-from typing import Any
+from datetime import date, tzinfo
+from typing import Any, Callable
 
-from . import gate
+from . import gate, moments
 
 logger = logging.getLogger(__name__)
 TASK = "afterthought_check"
@@ -43,10 +43,10 @@ def _blocks(text: str) -> list[str]:
     return [b[i : i + BLOCK_CHARS] for b in re.split(r"\n\s*\n", text) for i in range(0, len(b), BLOCK_CHARS)]
 
 
-def _best(blocks: list[str], about: str, room: int) -> list[str]:
-    """The blocks that share the most words with the note, in their own order."""
+def _best(blocks: list[str], about: str, room: int, shared: Callable[[str], int]) -> list[str]:
+    """The blocks closest to the note, in their own order: they have its dates and times, then its words."""
     wanted = gate.words(about)
-    score = [len(gate.words(b) & wanted) for b in blocks]
+    score = [100 * shared(b) + len(gate.words(b) & wanted) for b in blocks]
     kept = []
     for i in sorted((i for i, n in enumerate(score) if n), key=lambda i: (-score[i], i)):
         if len(blocks[i]) <= room:
@@ -55,22 +55,26 @@ def _best(blocks: list[str], about: str, room: int) -> list[str]:
     return [blocks[i] for i in sorted(kept)]
 
 
-def passages(text: str, about: str, limit: int = SOURCE_CHARS) -> str:
+def passages(text: str, about: str, shared: Callable[[str], int], limit: int = SOURCE_CHARS) -> str:
     """A source, cut down to its top and the parts closest to the note when it is long."""
     if len(text) <= limit:
         return text
-    return "\n[...]\n".join([text[:HEAD_CHARS], *_best(_blocks(text[HEAD_CHARS:]), about, limit - HEAD_CHARS)])
+    return "\n[...]\n".join([text[:HEAD_CHARS], *_best(_blocks(text[HEAD_CHARS:]), about, limit - HEAD_CHARS, shared)])
 
 
-def problem(ctx: Any, note: str, source: str, text: str, others: list[str], today: date, news_days: int = 30) -> str:
+def problem(
+    ctx: Any, note: str, source: str, text: str, others: list[str], today: date, news_days: int = 30,
+    zone: tzinfo | None = None,
+) -> str:
     """What the note gets wrong, or "" when it holds."""
-    also = "\n[...]\n".join(_best([b for t in others for b in _blocks(t)], note, OTHER_CHARS))
+    shared = lambda block: moments.shared(note, block, today, zone)  # noqa: E731
+    also = "\n[...]\n".join(_best([b for t in others for b in _blocks(t)], note, OTHER_CHARS, shared))
     try:
         reply = ctx.llm.complete_structured(
             instructions=INSTRUCTIONS,
             input=[{"type": "text", "text": (
                 f"<today>{today:%A %Y-%m-%d}</today>\n<message>\n{note}\n</message>\n"
-                f"<source ref=\"{source}\">\n{passages(text, note)}\n</source>\n<also_read>\n{also}\n</also_read>"
+                f"<source ref=\"{source}\">\n{passages(text, note, shared)}\n</source>\n<also_read>\n{also}\n</also_read>"
             )}],
             json_schema=SCHEMA, schema_name="source_check", purpose="afterthought.source_check", task=TASK,
         )

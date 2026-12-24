@@ -19,7 +19,7 @@ every 10 min   quiet hours, daily limit, gap, are you mid-chat?
    your chat
 ```
 
-All numbers on this page are defaults. Each of them is a [setting](settings.md).
+All numbers on this page are defaults. Each of them is a [setting](settings.md), and a [level](settings.md#start-here) changes the most important ones at once.
 
 ## Words used here
 
@@ -40,7 +40,7 @@ It runs at :07 and :37 and costs nothing. It wakes the model for one of these re
 4. a chat with new messages from you has been quiet for 20 minutes
 5. it is past 15:00 and today's idea is still missing
 
-It does nothing in quiet hours, while another run is working, or after 12 runs in a day.
+It does nothing in quiet hours, during a pause, while another run is working, or after 12 runs in a day.
 
 ## 2. A run reads and looks things up
 
@@ -93,8 +93,11 @@ The model only offers a note. Plain code refuses it when
 - it repeats a note from the last 45 days
 - you muted the topic, or answered `stop` to it
 - three notes are already waiting
+- it names a weekday that does not belong to its date, like "Friday, 26 December 2026", which is a Saturday
 
 That proves a source was read, not that the note got it right. On its second day it presented a tool as new that had been out for months. So a note that passes goes to a second, small model call. It sees only the note, the source and a few passages of what else was read, and answers three questions: what does the note present as new, which date do the texts give for that, and which statement do they not support?
+
+A long source is cut for this check. Code makes sure that the passages with the dates and times of the note are in it, whatever way they are written there: "3 pm" is found as "15:00" or "15 Uhr". In a test with made-up mail, a right departure time from the middle of a long text was held back five times out of five without this, and never with it. Names of days and months are understood in English and German, dates like 2026-12-26 and 26.12. in every language.
 
 Code draws the conclusion: no date, or one older than 30 days, and the note is held back. The run gets the reason and may correct the note. After three failed notes a run sends no more.
 

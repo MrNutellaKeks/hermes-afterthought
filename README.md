@@ -24,7 +24,7 @@ Nobody had asked. It had read the chat about the migration, opened the health pa
 
 **Looks ahead.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up in the next three days.
 
-**Checks itself.** Before a note is sent, a second model call compares it with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
+**Checks itself.** Code makes sure that weekdays fit their dates. Then a second model call compares the note with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
 
 **Stays quiet otherwise.** Most runs end without a note, and it never writes about its own health.
 
@@ -62,7 +62,7 @@ Answer a note as you would answer a person. The assistant has the note in its co
 | `/afterthought now`, `now idea` | run right away |
 | `/afterthought google` | how to connect Gmail and Google Calendar, and whether they answer |
 | `/afterthought settings` | what you changed, and what does not fit |
-| `/afterthought off`, `on` | pause, resume |
+| `/afterthought off`, `on` | pause, resume. `off 2h`, `off 3d`, `off today` and `off 2026-12-28` end by themselves |
 | `/afterthought mute <topic>` | no notes about this |
 | `/afterthought 12 stop` | react to note 12: `used`, `known`, `outdated`, `stop` |
 
@@ -86,7 +86,7 @@ Answer a note as you would answer a person. The assistant has the note in its co
 ## In short
 
 - **Two cron jobs.** One checks every 30 minutes whether there is anything to do, without a model and at no cost. If there is, a model run reads, looks things up and may offer a note. The other job sends it at a fitting time.
-- **Limits.** Three notes a day, 90 minutes apart, nothing from 22:00 to 08:00, twelve runs a day. All of it can be [changed](docs/settings.md).
+- **Limits.** Three notes a day, 90 minutes apart, nothing from 22:00 to 08:00, twelve runs a day. Set `level` to `quiet` or `active` for less or more, or [change each one](docs/settings.md).
 - **Read-only.** A run can search, read and look things up. Every other tool is blocked, including those of your MCP servers. It offers to do things, and you say yes in the chat.
 - **Your data.** Parts of your chats go to the model your cron jobs use, after Hermes' secret redaction. The same goes for mail and calendar, if you connect them. It runs `gh` and `gwscli` with fixed read commands, asks your Hindsight server, and keeps its notes in one local file. No telemetry. [Details](docs/privacy-and-cost.md).
 - **Cost.** A quiet run reads 30,000 to 100,000 tokens, an idea several hundred thousand, most of them cached. `idea_hour: -1` saves the most. [Figures](docs/privacy-and-cost.md#cost).

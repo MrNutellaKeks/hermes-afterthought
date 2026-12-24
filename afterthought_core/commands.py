@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import time
+from datetime import date
 from typing import Any
 
 from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, profiles, settings
@@ -17,7 +19,8 @@ HELP = """/afterthought             what it is doing
 /afterthought now [idea]  run right away
 /afterthought google      how to connect Gmail and Google Calendar, and whether it works
 /afterthought settings    what you changed, and what does not fit
-/afterthought off | on    pause and resume
+/afterthought off [2h | 3d | today | 2026-12-28]   pause, for good or until then
+/afterthought on          resume
 /afterthought mute <topic> | unmute <topic>
 /afterthought <number> used | known | outdated | stop
 /afterthought remove      delete its jobs"""
@@ -67,6 +70,26 @@ create the client and download its JSON file.
 5. Turn on gmail and google_calendar in the settings of this plugin."""
 
 
+def pause_end(text: str, cfg: settings.Settings, now: float) -> float | bool | None:
+    """When a pause ends: True for never, None when the words make no sense."""
+    text = text.strip().lower().removeprefix("until ").removeprefix("for ")
+    if not text:
+        return True
+    if text == "today":
+        return cfg.midnight(now, 1)
+    if match := re.fullmatch(r"(\d{1,4}) ?(m|min|minutes?|h|hours?|d|days?)", text):
+        return now + int(match[1]) * {"m": 60, "h": 3600, "d": 86400}[match[2][0]] if int(match[1]) else None
+    try:
+        days = (date.fromisoformat(text) - cfg.local(now).date()).days
+    except ValueError:
+        return None
+    return cfg.midnight(now, days) if days > 0 else None
+
+
+def _paused(cfg: settings.Settings, until: float | bool) -> str:
+    return "Paused." if until is True else f"Paused until {cfg.local(until):%d.%m. %H:%M}."
+
+
 class Commands:
     def __init__(self, ctx: Any):
         self.ctx = ctx
@@ -107,8 +130,8 @@ class Commands:
         store.set("schedules", [cfg.think_schedule, cfg.speak_schedule])
         store.set("paused", False)
         return (
-            f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day, never between "
-            f"{cfg.quiet_start} and {cfg.quiet_end}. See /afterthought why for what it thinks about.\n"
+            f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day. "
+            f"Quiet hours: {cfg.quiet_hours()}. See /afterthought why for what it thinks about.\n"
             + "\n".join([_memory(store, cfg), *_other_profiles(cfg)])
         )
 
@@ -121,7 +144,7 @@ class Commands:
         verdicts = {v: len([n for n in sent if n["verdict"] == v]) for v in VERDICTS}
         run = store.one("SELECT * FROM runs WHERE finished IS NOT NULL ORDER BY id DESC LIMIT 1")
         lines = [
-            "Paused." if store.get("paused") else f"On. Notes go to {found[JOB_SPEAK].get('deliver')}.",
+            _paused(cfg, store.get("paused")) if gate.paused(store, now) else f"On. Notes go to {found[JOB_SPEAK].get('deliver')}.",
             f"Waiting to be sent: {len(store.notes(0, ('queued',)))}. Sent in 30 days: {len(sent)} "
             f"({', '.join(f'{k} {n}' for k, n in verdicts.items())}).",
             f"Open threads: {len(store.open_threads())}. Limit today: {gate.daily_limit(store, cfg, now)}.",
@@ -154,8 +177,13 @@ class Commands:
 
     def _do_settings(self, rest: list[str], here: str) -> str:
         shown = lambda v: json.dumps(v, ensure_ascii=False)  # noqa: E731
-        lines = [f"{k}: {shown(mine)} (default {shown(default)})" for k, (mine, default) in settings.load().changed().items()]
-        lines = ["You changed:", *lines] if lines else ["Everything is at its default."]
+        cfg, raw = settings.load(), settings.configured() or {}
+        by_level = {k: v for k, v in settings.LEVELS[cfg.level].items() if raw.get(k) is None}
+        mine = {k: v for k, v in cfg.changed().items() if k != "level" and k not in by_level}
+        lines = [f"{k}: {shown(value)} (default {shown(default)})" for k, (value, default) in mine.items()]
+        lines = ["You changed:", *lines] if lines else ["Everything else is at its default."]
+        level = f", which sets {', '.join(f'{k} {v}' for k, v in by_level.items())}" if by_level else ""
+        lines.insert(0, f"Level {cfg.level}{level}.")
         lines += [f"Does not fit: {p}" for p in settings.problems(settings.configured())]
         return "\n".join([*lines, "Change them under Settings, Plugins, or with: hermes plugins config afterthought", f"{DOCS}/settings.md"])
 
@@ -196,8 +224,12 @@ class Commands:
         return "Started. /afterthought why shows what came of it."
 
     def _do_off(self, rest: list[str], here: str) -> str:
-        self.store().set("paused", True)
-        return "Paused. /afterthought on resumes."
+        cfg = settings.load()
+        until = pause_end(" ".join(rest), cfg, time.time())
+        if until is None:
+            return "Off for how long? For example: off 2h, off 3d, off today, off 2026-12-28 (until that day), or just off."
+        self.store().set("paused", until)
+        return f"{_paused(cfg, until)} /afterthought on resumes{'' if until is True else ' earlier'}."
 
     def _do_on(self, rest: list[str], here: str) -> str:
         self.store().set("paused", False)

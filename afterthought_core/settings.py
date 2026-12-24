@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass, field, fields
-from datetime import datetime, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
+from datetime import time as clock
 from pathlib import Path
 from typing import Any, Mapping
 from zoneinfo import ZoneInfo
@@ -30,6 +31,18 @@ def data_dir(home: Path | None = None) -> Path:
 
 KINDS = ("heads_up", "answer", "prepared", "follow_up", "idea")  # also the order in which they are sent
 CATEGORIES = ("promotions", "social", "forums", "updates")  # Gmail's own sorting
+# What a level sets. A value the user set themselves always wins.
+LEVELS: dict[str, dict[str, Any]] = {
+    "quiet": {
+        "notes_per_day": 1, "gap_minutes": 240, "runs_per_day": 6, "idea_hour": -1, "mail_check_minutes": 120,
+        "mail_gap_minutes": 360,
+    },
+    "normal": {},
+    "active": {
+        "notes_per_day": 6, "gap_minutes": 45, "runs_per_day": 24, "ideas_per_day": 2, "mail_check_minutes": 30,
+        "mail_gap_minutes": 60,
+    },
+}
 YES, NO = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 
 
@@ -41,6 +54,10 @@ def _names(*default: str, choices: tuple[str, ...] = ()) -> Any:
     return field(default_factory=lambda: list(default), metadata={"choices": choices})
 
 
+def _word(default: str, choices: tuple[str, ...]) -> Any:
+    return field(default=default, metadata={"choices": choices})
+
+
 def _clock(default: str) -> Any:
     return field(default=default, metadata={"clock": True})
 
@@ -49,11 +66,14 @@ def _clock(default: str) -> Any:
 class Settings:
     """Everything a user can change. docs/settings.md explains each one, a test keeps it and plugin.yaml in step."""
 
+    level: str = _word("normal", tuple(LEVELS))
     # notes
     notes_per_day: int = _number(3, 0, 50)
     gap_minutes: int = _number(90, 0, 1440)
     quiet_start: str = _clock("22:00")
     quiet_end: str = _clock("08:00")
+    weekend_quiet_start: str = _clock("")
+    weekend_quiet_end: str = _clock("")
     note_kinds: list[str] = _names(*KINDS, choices=KINDS)
     note_length: int = _number(700, 100, 3000)
     note_expires_hours: int = _number(36, 1, 336)
@@ -115,7 +135,8 @@ class Settings:
     @classmethod
     def from_mapping(cls, raw: dict[str, Any] | None) -> "Settings":
         """What can be used of a mapping. Anything else keeps its default, problems() says what."""
-        return cls(**{k: value for k, (value, _) in _read(raw).items()})
+        mine = {k: value for k, (value, _) in _read(raw).items()}
+        return cls(**{**LEVELS[mine.get("level", "normal")], **mine})
 
     def changed(self) -> dict[str, tuple[Any, Any]]:
         """The settings that differ from their default, as (value, default)."""
@@ -133,13 +154,34 @@ class Settings:
     def day(self, ts: float) -> str:
         return self.local(ts).strftime("%Y-%m-%d")
 
+    def midnight(self, ts: float, days: int = 0) -> float:
+        """The start of a day, counted from the one ts falls on."""
+        start = datetime.combine(self.local(ts).date() + timedelta(days=days), clock())
+        return (start.replace(tzinfo=self.tz()) if self.tz() else start).timestamp()
+
     def is_quiet(self, ts: float) -> bool:
+        """Quiet hours belong to the morning they end on, so the night before a Saturday is a weekend night."""
         now = self.local(ts)
         minute = now.hour * 60 + now.minute
-        start, end = _minutes(self.quiet_start), _minutes(self.quiet_end)
-        if start is None or end is None or start == end:
-            return False
-        return start <= minute < end if start < end else minute >= start or minute < end
+        start, end = self._quiet_before(now.date())
+        if (start <= minute < end) if start < end else (start > end and minute < end):
+            return True
+        start, end = self._quiet_before(now.date() + timedelta(days=1))
+        return start > end and minute >= start
+
+    def _quiet_before(self, morning: date) -> tuple[int, int]:
+        weekend = morning.weekday() >= 5
+        start = (weekend and self.weekend_quiet_start) or self.quiet_start
+        end = (weekend and self.weekend_quiet_end) or self.quiet_end
+        return _minutes(start) or 0, _minutes(end) or 0
+
+    def quiet_hours(self) -> str:
+        """For people."""
+        week = f"{self.quiet_start} to {self.quiet_end}"
+        if not (self.weekend_quiet_start or self.weekend_quiet_end):
+            return week
+        start, end = self.weekend_quiet_start or self.quiet_start, self.weekend_quiet_end or self.quiet_end
+        return f"{week}, before Saturday and Sunday {start} to {end}"
 
 
 def _zone(name: str) -> tzinfo | None:
@@ -189,8 +231,10 @@ def _fit(value: Any, default: Any, rule: Mapping[str, Any]) -> tuple[Any, str]:
             f"{', '.join(strange)} left out, possible are {', '.join(choices)}" if strange else ""
         )
     text = str(value).strip()
-    if rule.get("clock") and _minutes(text) is None:
-        return default, f"{text!r} is not a time like 22:30, using {default}"
+    if "choices" in rule and text not in rule["choices"]:
+        return default, f"{text!r} is not possible, only {', '.join(rule['choices'])}. Using {default}"
+    if rule.get("clock") and text != default and _minutes(text) is None:
+        return default, f"{text!r} is not a time like 22:30, using {default or 'the one for weekdays'}"
     if rule.get("zone") and text and _zone(text) is None:
         return default, f"{text!r} is not a time zone like Europe/Berlin, using the machine's own"
     return text, ""

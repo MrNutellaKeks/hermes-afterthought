@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.4.0
+version: 0.5.0
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -23,10 +23,13 @@ provides_hooks:
   - post_tool_call
   - transform_llm_output
 config_schema:
+  level: {type: str, default: "normal", label: "How much it speaks up", choices: [quiet, normal, active], description: "Sets the most important limits at once. What you change yourself below wins. The form always shows the values of normal."}
   notes_per_day: {type: int, default: 3, label: "Notes: per day", description: "Most notes in one day. Of several ideas a day only the first counts."}
   gap_minutes: {type: int, default: 90, label: "Notes: minutes between two", description: "Shortest time between two notes."}
   quiet_start: {type: str, default: "22:00", label: "Notes: quiet hours start", description: "HH:MM. Nothing is sent and no model runs in quiet hours."}
   quiet_end: {type: str, default: "08:00", label: "Notes: quiet hours end", description: "HH:MM. The same time as the start turns quiet hours off."}
+  weekend_quiet_start: {type: str, default: "", label: "Notes: quiet hours start, weekend", description: "HH:MM, for the nights before Saturday and Sunday. Empty is the same as on weekdays."}
+  weekend_quiet_end: {type: str, default: "", label: "Notes: quiet hours end, weekend", description: "HH:MM, on Saturday and Sunday morning. Empty is the same as on weekdays."}
   note_kinds: {type: list, default: [heads_up, answer, prepared, follow_up, idea], label: "Notes: kinds", description: "Remove the kinds you do not want."}
   note_length: {type: int, default: 700, label: "Notes: longest length", description: "Characters, 100 to 3000."}
   note_expires_hours: {type: int, default: 36, label: "Notes: hours until a note expires", description: "A note that could not be sent by then is dropped."}

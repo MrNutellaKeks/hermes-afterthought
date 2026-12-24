@@ -74,6 +74,10 @@ ANGLES = (
     "a smaller, simpler way to get what one of their projects is trying to do",
 )
 
+LEVEL = {
+    "quiet": "\n\nThe user wants to hear little. Write a note only when missing it would cost them something.",
+    "active": "\n\nThe user likes to hear from you: what is useful to them within a week is reason enough. All else above holds.",
+}
 PROFILES = """
 
 Entries with a profile come from other assistants of the same user on this machine: {names}. Follow them up like the rest. When a note is about one of them, say which, and that things continue there if they do."""
@@ -81,6 +85,7 @@ Entries with a profile come from other assistants of the same user on this machi
 
 def _task(cfg: Settings, home: Path, text: str) -> str:
     """The instructions with the user's other profiles and what they added themselves."""
+    text += LEVEL.get(cfg.level, "")
     if names := [p.name for p in profiles.others(cfg, home)]:
         text += PROFILES.format(names=", ".join(names))
     wishes = cfg.extra_instructions.strip()

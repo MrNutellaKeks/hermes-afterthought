@@ -356,7 +356,7 @@ class Tools:
         try:
             wrong = check.problem(
                 self.ctx, draft.text, draft.source, text, store.other_texts(run_id, draft.source), cfg.local(now).date(),
-                cfg.news_days,
+                cfg.news_days, cfg.tz(),
             )
         except check.CheckFailed as exc:
             store.set("check_error", str(exc))

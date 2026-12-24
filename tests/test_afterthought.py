@@ -15,13 +15,13 @@ import tempfile
 import threading
 import types
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, brief, chats, check, commands, gate, github, google, hindsight, jobs, mail, profiles, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, chats, check, commands, gate, github, google, hindsight, jobs, mail, moments, profiles, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -59,6 +59,7 @@ class Base(unittest.TestCase):
         self.store = Store(settings.data_dir(self.home) / "data.db")
         for target, stand_in in (
             ("afterthought_core.settings.hermes_home", lambda: self.home),
+            ("afterthought_core.settings.configured", lambda: None),  # never the settings of the machine the tests run on
             ("afterthought_core.hindsight._secrets_of", lambda home: {}),
             ("afterthought_core.hindsight._secret", lambda name: ""),  # never the keys of the machine the tests run on
             ("afterthought_core.google.find", lambda home: str(p) if (p := home / "gwscli").exists() else ""),  # nor its account
@@ -82,6 +83,34 @@ class SettingsTest(Base):
     def test_quiet_hours_across_midnight(self):
         at = lambda h: datetime(2026, 12, 22, h, 30, tzinfo=timezone.utc).timestamp()  # noqa: E731
         self.assertEqual([UTC.is_quiet(at(h)) for h in (7, 8, 21, 22)], [True, False, False, True])
+        self.assertFalse(any(Settings(timezone="UTC", quiet_start="09:00", quiet_end="09:00").is_quiet(at(h)) for h in range(24)))
+        day = Settings(timezone="UTC", quiet_start="09:00", quiet_end="17:00")
+        self.assertEqual([day.is_quiet(at(h)) for h in (3, 8, 9, 16, 17, 23)], [False, False, True, True, False, False])
+
+    def test_the_nights_before_saturday_and_sunday(self):
+        def quiet(day, **over):  # Friday is the 25th
+            cfg = Settings(timezone="UTC", **over)
+            return [h for h in range(24) if cfg.is_quiet(datetime(2026, 12, day, h, 30, tzinfo=timezone.utc).timestamp())]
+
+        late = {"weekend_quiet_start": "23:00", "weekend_quiet_end": "10:00"}
+        night = lambda end, start: [*range(end), *range(start, 24)]  # noqa: E731
+        self.assertEqual([quiet(d, **late) for d in (24, 25, 26, 27, 28)],
+                         [night(8, 22), night(8, 23), night(10, 23), night(10, 22), night(8, 22)])
+        past_midnight = {"weekend_quiet_start": "01:00", "weekend_quiet_end": "10:00"}
+        self.assertEqual([quiet(d, **past_midnight) for d in (25, 26, 27)],
+                         [[*range(8)], [*range(1, 10)], [*range(1, 10), 22, 23]])
+        self.assertEqual(Settings(**late).quiet_hours(), "22:00 to 08:00, before Saturday and Sunday 23:00 to 10:00")
+
+    def test_a_level_gives_way_to_what_the_user_set(self):
+        cfg = Settings.from_mapping({"level": "quiet", "notes_per_day": 3})
+        self.assertEqual((cfg.notes_per_day, cfg.idea_hour, cfg.gap_minutes), (3, -1, 240))
+        self.assertEqual(Settings.from_mapping({"level": "normal"}), Settings())
+        self.assertEqual(Settings.from_mapping({"level": "loud"}), Settings())
+        self.assertIn("only quiet, normal, active", settings.problems({"level": "loud"})[0])
+        for level in settings.LEVELS.values():
+            self.assertEqual(settings.problems(level), [])
+        self.assertEqual(settings.problems({"weekend_quiet_end": ""}), [])
+        self.assertIn("the one for weekdays", settings.problems({"weekend_quiet_end": "late"})[0])
 
     def test_what_does_not_fit_is_corrected_and_named(self):
         raw = {"notes_per_day": "many", "gap_minutes": "15", "mail_check_minutes": 1, "idea_hour": 99, "unknown": 1,
@@ -111,9 +140,20 @@ class SettingsTest(Base):
             words = "[" + ", ".join(value) + "]" if isinstance(value, list) else json.dumps(value)
             self.assertEqual(text, words, name)
             shown = "empty" if value in ("", []) else ", ".join(value) if isinstance(value, list) else text.strip('"')
-            low, high = Settings.__dataclass_fields__[name].metadata.get("range", ("", ""))
-            self.assertEqual(docs[name], [shown, f"{low} to {high}".strip(" to")], name)
+            rule = Settings.__dataclass_fields__[name].metadata
+            can = " to ".join(map(str, rule.get("range", ()))) or ("" if isinstance(value, list) else ", ".join(rule.get("choices", ())))
+            self.assertEqual(docs[name], [shown, can], name)
         self.assertIn(f"version: {VERSION}\n", (root / "plugin.yaml").read_text())
+        self.assertIn(f"choices: [{', '.join(settings.LEVELS)}]", (root / "plugin.yaml").read_text())
+
+    def test_the_docs_know_what_a_level_sets(self):
+        text = (Path(__file__).resolve().parents[1] / "docs" / "settings.md").read_text()
+        span = lambda m: "1 hour" if m == 60 else f"{m} minutes" if m % 60 else f"{m // 60} hours"  # noqa: E731
+        for level in settings.LEVELS:
+            cfg = Settings.from_mapping({"level": level})
+            row = (cfg.notes_per_day, span(cfg.gap_minutes), cfg.runs_per_day, cfg.ideas_per_day if cfg.idea_hour >= 0 else "none",
+                   f"every {span(cfg.mail_check_minutes).removeprefix('1 ')}", f"{span(cfg.mail_gap_minutes)} apart")
+            self.assertIn(f"| {level} | {' | '.join(map(str, row))} |", text)
 
 
 class ChatsTest(Base):
@@ -206,17 +246,52 @@ class CheckTest(unittest.TestCase):
     def test_long_sources_keep_the_top_and_what_the_note_is_about(self):
         text = "Released in May.\n\n" + "\n\n".join(f"filler number {i} " + "z" * 700 for i in range(60))
         text += "\n\nThe Raspberry adapter needs firmware twelve."
-        cut = check.passages(text, "Your Raspberry adapter needs new firmware")
+        cut = check.passages(text, "Your Raspberry adapter needs new firmware", lambda block: 0)
         self.assertLessEqual(len(cut), check.SOURCE_CHARS + 500)
         self.assertIn("Released in May", cut)
         self.assertIn("firmware twelve", cut)
-        self.assertEqual(check.passages("short", "x"), "short")
+        self.assertEqual(check.passages("short", "x", len), "short")
+
+    def test_the_part_with_the_time_of_the_note_is_always_shown(self):
+        """Many parts share more words with this note than the one that proves it."""
+        source = "\n\n".join(["The train to Berlin, seat and ticket. " * 18] * 40 + ["Departure 9:02, 26.12."] + ["Berlin train ticket. " * 30] * 40)
+        asked = []
+        reply = types.SimpleNamespace(parsed={"new_claim": "", "new_since": "", "wrong_fact": ""}, usage=None)
+        llm = types.SimpleNamespace(complete_structured=lambda **kw: asked.append(kw["input"][0]["text"]) or reply)
+        check.problem(types.SimpleNamespace(llm=llm), "Your train to Berlin leaves at 9:02 Uhr on 26 December, seat 41 on the ticket.", "mail:a",
+                      source, [], date(2026, 12, 24))
+        self.assertIn("Departure 9:02", asked[0])
 
     def test_an_unusable_answer_is_no_verdict(self):
         for parsed in (None, {}, {"new_claim": 1, "new_since": "", "wrong_fact": ""}):
             llm = types.SimpleNamespace(complete_structured=lambda **_: types.SimpleNamespace(parsed=parsed, usage=None))
             with self.assertRaises(check.CheckFailed):
                 check.problem(types.SimpleNamespace(llm=llm), "note", "memory", "text", [], date(2026, 12, 23))
+
+
+class MomentsTest(unittest.TestCase):
+    TODAY = date(2026, 12, 24)  # a Thursday
+
+    def test_a_weekday_has_to_fit_its_date(self):
+        for text in ("Freitag, 26.12.", "Sat, 25 December", "Sunday, December 26th", "2026-12-26 (Fri)", "Mo 27.12.2026",
+                     "Freitag, den 26. Dezember um 9 Uhr"):
+            self.assertIn(" is a ", moments.wrong_weekday(f"The train leaves {text}", self.TODAY), text)
+        for text in ("Samstag, 26.12.", "Fri 25 Dec", "Friday, 1 January", "2026-12-26 (Samstag)", "so 26.12.", "Do. 24.12.26",
+                     "version 2.1.3", "Monday, then 26.12.", "Freitag, 2. Juli", "Donnerstag, 2. Juli", "Samstag, 26.12.2020",
+                     "until 26.12., Monday it goes on"):
+            self.assertEqual(moments.wrong_weekday(f"The train leaves {text}", self.TODAY), "", text)
+        self.assertEqual(moments.wrong_weekday("Freitag 26.12.", self.TODAY), "26 December 2026 is a Saturday, not a Friday")
+
+    def test_the_same_moment_written_in_another_way(self):
+        zone = timezone(timedelta(hours=1))
+        for note, text, both in (
+            ("Zug um 9:02 Uhr am 26.12.", "am 26. Dezember ab 9.02 Uhr", 2), ("Zug um 9:30 Uhr am 28.12.", "Zug 9:02 Uhr, 26.12.", 0),
+            ("Zug um 9:02 Uhr", "Abfahrt 21:02", 0), ("Call at 3 pm on December 26", "15:00, 2026-12-26", 2),
+            ("um 15 Uhr", "see you at 3:00", 1), ("Samstag, 26.12., 10 Uhr", '{"dateTime": "2026-12-26T09:00:00Z"}', 2),
+            ("on 2 July 2027", "am 2. Juli", 1), ("12.50 euros for 10.11.12.13", "12.50 and 10.11.12.13", 0), ("21 Uhr 15", "9:15pm", 1),
+            ("um 8 Uhr", "2026-99-99T10:00:00Z", 0),
+        ):
+            self.assertEqual(moments.shared(note, text, self.TODAY, zone), both, note)
 
 
 class FindHindsightTest(Base):
@@ -483,6 +558,9 @@ class WakeTest(Base):
         self.assertIsNone(self.wake(cfg=Settings(timezone="UTC", runs_per_day=0)))
         self.store.set("paused", True)
         self.assertIsNone(self.wake())
+        self.store.set("paused", NOON + 60)
+        self.assertIsNone(self.wake())
+        self.assertIsNotNone(self.wake(NOON + 61), "a pause with an end")
 
     def test_due_thread_wakes(self):
         self.store.mark_seen({"a": 1})
@@ -518,6 +596,9 @@ class ObjectionTest(Base):
         self.assertIn("does not want", self.object())
         self.store.set("muted", ["renewal"])
         self.assertIn("muted", self.object())
+
+    def test_a_wrong_weekday_is_named(self):
+        self.assertIn("is a Saturday, not a Friday", self.object(text="Your domain example.org expires on Friday, 2 January 2027."))
 
     def test_stop_never_runs_out(self):
         self.queue("Something else entirely", at=NOON - 400 * 86400, topic="example.org", state="sent", sent_at=1, verdict="stop")
@@ -930,12 +1011,14 @@ class RunTest(RunBase):
         self.google_says(list_calendars={"calendars": [{"id": "me"}]}, events={"me": {"events": [{"summary": "x", "start": {"date": "2026-12-23"}}]}})
         got = self.call("begin")
         self.assertTrue(got["instructions"].endswith("Write in German."))
+        self.assertNotIn("The user wants to hear little", got["instructions"])
         self.assertEqual((got["look_ahead"], got["late_thoughts"], FakeHindsight.calls), ([], [], []))
         self.assertEqual(got["limits"]["web_lookups"], 1)
         for name in ("web_search", "afterthought_github"):
             self.assertIn("turned", self.tools.guard(tool_name=name)["message"])
         self.assertIsNone(self.tools.guard(tool_name="afterthought_done"), "a run has to be able to end")
-        self.cfg.google_calendar = True
+        self.cfg.google_calendar, self.cfg.level = True, "quiet"
+        self.assertIn("The user wants to hear little", self.call("begin")["instructions"])
         self.store.set("lookahead_day", "")
         self.assertIn("next 5 days", self.call("begin")["instructions"])
         for angle in ("one", "two", "one"):
@@ -1159,7 +1242,7 @@ class CronTest(Base):
     def test_settings_are_shown_with_what_does_not_fit(self):
         commands, raw = Commands(self.ctx), {}
         with mock.patch("afterthought_core.settings.configured", lambda: raw):
-            self.assertIn("at its default", commands.run(["settings"]))
+            self.assertIn("Level normal.\nEverything else is at its default.", commands.run(["settings"]))
             commands.run(["setup", "telegram:1"])
             self.assertNotIn("Setting", commands.run([]))
             raw |= {"gap_minutes": 9999, "speak_schedule": "0 * * * *"}
@@ -1169,6 +1252,28 @@ class CronTest(Base):
             commands.run(["setup", "telegram:1"])
             self.assertNotIn("not in use yet", commands.run([]))
             self.assertEqual(next(j for j in self.jobs if j["name"] == JOB_SPEAK)["schedule"], "0 * * * *")
+            raw |= {"level": "active", "notes_per_day": 5}
+            shown = commands.run(["settings"])
+            self.assertIn("runs_per_day 24", shown.splitlines()[0])
+            self.assertNotIn("notes_per_day 6", shown)
+            self.assertIn("notes_per_day: 5 (default 3)", shown)
+            self.assertNotIn("runs_per_day:", shown)
+
+    def test_a_pause_can_have_an_end(self):
+        commands = Commands(self.ctx)
+        commands.run(["setup", "telegram:1"])
+        cfg = Settings(timezone="UTC")
+        with mock.patch("afterthought_core.settings.load", lambda home=None: cfg), mock.patch("time.time", lambda: NOON):
+            for words, until in (("off 2h", "22.12. 14:00"), ("off 90 min", "22.12. 13:30"), ("off for 3 days", "25.12. 12:00"),
+                                 ("off today", "23.12. 00:00"), ("off until 2026-12-28", "28.12. 00:00")):
+                self.assertIn(f"Paused until {until}. /afterthought on resumes earlier.", commands.run(words.split()), words)
+                self.assertIn(f"Paused until {until}.", commands.run([]))
+            for words in ("off soon", "off 2026-12-22", "off 0h", "off 2026-02-30"):
+                self.assertIn("Off for how long?", commands.run(words.split()), words)
+            self.assertIn("28.12.", commands.run([]), "a word it does not know changes nothing")
+            self.assertIn("Paused. /afterthought on resumes.", commands.run(["off"]))
+            commands.run(["on"])
+            self.assertIn("On. Notes", commands.run([]))
 
     def test_a_database_from_0_1_gets_the_new_column(self):
         old = self.home / "old.db"

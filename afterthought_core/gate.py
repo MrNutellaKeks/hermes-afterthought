@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import profiles
+from . import moments, profiles
 from .settings import KINDS, Settings
 from .store import Store
 
@@ -24,12 +24,18 @@ def _passed(now: float, since: float, minutes: float) -> bool:
     return now - since >= minutes * 60 - 45
 
 
+def paused(store: Store, now: float) -> bool:
+    """Paused for good (true), or until a time."""
+    until = store.get("paused")
+    return until is True or (bool(until) and now < until)
+
+
 # -- when to think ----------------------------------------------------------
 
 
 def wake_reason(store: Store, home: Path, cfg: Settings, now: float) -> str | None:
     """Why a run is due now ("follow_up" or "idea"), or None. This is what keeps idle ticks free."""
-    if store.get("paused") or cfg.is_quiet(now):
+    if paused(store, now) or cfg.is_quiet(now):
         return None
     run = store.one("SELECT * FROM runs ORDER BY id DESC LIMIT 1")
     if run and run["finished"] is None and now - run["started"] < RUN_TIMEOUT:
@@ -64,7 +70,7 @@ def _idea_due(cfg: Settings, tries: list[dict[str, Any]], now: float) -> bool:
 
 def mail_check_due(store: Store, cfg: Settings, now: float) -> bool:
     return bool(
-        cfg.gmail and not store.get("paused") and not cfg.is_quiet(now)
+        cfg.gmail and not paused(store, now) and not cfg.is_quiet(now)
         and _passed(now, store.get("mail_checked", 0), cfg.mail_check_minutes)
     )
 
@@ -108,6 +114,8 @@ def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now
             "the source was not read in this run. Use a URL you opened, or a ref from afterthought_begin, "
             "afterthought_memory or afterthought_github, exactly as it was given"
         )
+    if slip := moments.wrong_weekday(draft.text, cfg.local(now).date()):
+        return f"{slip}. Look up which of the two is right"
     muted = store.get("muted", [])
     haystack = f"{draft.topic} {draft.text}".lower()
     if hit := next((m for m in muted if m.lower() in haystack), None):
@@ -144,7 +152,7 @@ def daily_limit(store: Store, cfg: Settings, now: float) -> int:
 def next_note(store: Store, cfg: Settings, now: float, last_active: float) -> dict[str, Any] | None:
     """The one note to send now, or None. Notes past their time are dropped on the way."""
     store.write("UPDATE notes SET state='expired' WHERE state='queued' AND expires_at IS NOT NULL AND expires_at<?", now)
-    if store.get("paused") or cfg.is_quiet(now):
+    if paused(store, now) or cfg.is_quiet(now):
         return None
     queued = store.rows("SELECT * FROM notes WHERE state='queued'")
     if not queued:

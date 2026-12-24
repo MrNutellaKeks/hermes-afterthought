@@ -12,12 +12,25 @@ Changes count from the next check on. Only the two schedules need `/afterthought
 
 ## Start here
 
-Most people need three or four of these. The rest is for fine tuning.
+Pick a level first. It sets the limits that decide how much you hear, and for many people that is all.
+
+| `level` | Notes a day | Time between them | Runs a day | Ideas a day | Looks for mail | Runs because of mail |
+|---|---|---|---|---|---|---|
+| quiet | 1 | 4 hours | 6 | none | every 2 hours | 6 hours apart |
+| normal | 3 | 90 minutes | 12 | 1 | every hour | 3 hours apart |
+| active | 6 | 45 minutes | 24 | 2 | every 30 minutes | 1 hour apart |
+
+The level also tells the model how high the bar for a note is. `active` allows twice as many runs and ideas as `normal`, so expect up to twice the cost.
+
+**What you set yourself wins over the level.** With `level: quiet` and `notes_per_day: 3` you get up to three notes a day and the rest of `quiet`. The form in the app always shows the values of `normal` for what you have not changed, `/afterthought settings` shows what the level sets. To give a setting back to the level, run `hermes config unset plugins.entries.afterthought.settings.notes_per_day`.
+
+For everything else, a few settings go a long way:
 
 | I want | Change |
 |---|---|
-| fewer notes | `notes_per_day: 1`, or take kinds out of `note_kinds` |
+| fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
+| to sleep in on Saturday and Sunday | `weekend_quiet_end: "10:00"` |
 | lower cost | `idea_hour: -1` first, then a lower `runs_per_day` |
 | more ideas | `ideas_per_day: 2` or more |
 | to hear about mail sooner | `mail_gap_minutes: 60` and `mail_check_minutes: 30`, which means more runs |
@@ -27,12 +40,17 @@ Most people need three or four of these. The rest is for fine tuning.
 
 ## Notes
 
+The defaults in these tables are the ones of `normal`.
+
 | Setting | Default | Range | |
 |---|---|---|---|
+| `level` | normal | quiet, normal, active | how much it speaks up, [see above](#start-here) |
 | `notes_per_day` | 3 | 0 to 50 | of several ideas on one day only the first counts |
 | `gap_minutes` | 90 | 0 to 1440 | shortest time between two notes |
 | `quiet_start` | 22:00 | | nothing is sent and no model runs from here |
 | `quiet_end` | 08:00 | | until here. The same time twice turns quiet hours off |
+| `weekend_quiet_start` | empty | | the same for the nights before Saturday and Sunday. Empty uses `quiet_start` |
+| `weekend_quiet_end` | empty | | the same for Saturday and Sunday morning. Empty uses `quiet_end` |
 | `note_kinds` | heads_up, answer, prepared, follow_up, idea | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
 | `note_length` | 700 | 100 to 3000 | characters |
 | `note_expires_hours` | 36 | 1 to 336 | a note that could not be sent by then is dropped. A run can set an earlier time |
