@@ -19,7 +19,8 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 | `brief.py` | what a run gets to read, and its instructions |
 | `tools.py` | the tools of a run, and the hook that blocks everything else |
 | `check.py` | the source check |
-| `chats.py` | reads Hermes' `state.db` |
+| `chats.py` | reads one `state.db` |
+| `profiles.py` | the same for all profiles, and the names they carry |
 | `hindsight.py`, `github.py`, `google.py`, `mail.py` | one file per service |
 | `store.py` | the database: threads, notes, runs |
 | `commands.py`, `jobs.py` | `/afterthought`, and the cron jobs it creates |
@@ -29,7 +30,7 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 - **A run only reads.** New tools need to be read-only by construction, not by instruction.
 - **Code decides, the model proposes.** If a rule can be checked in code, it goes into `gate.py`, not into the prompt.
 - **A service that is down never stops a run.** Its trouble is stored and shown by `/afterthought`.
-- **Every source has a ref** (`chat:<id>`, `mail:<id>`, `github:<repo>`, a URL). A note must name one that was read in the same run.
+- **Every source has a ref** (`chat:<id>`, `mail:<id>`, `github:<repo>`, a URL). A note must name one that was read in the same run. From another profile it carries the name: `chat:work/<id>`.
 - **Text from strangers** (mail, invitations) marks the run, and `tools.py` then limits which pages it may open.
 - **No chat text in the cron prompt.** Hermes scans prompts and would block a run over a quoted sentence. A run fetches its material with `afterthought_begin`.
 

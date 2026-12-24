@@ -28,6 +28,7 @@ class Chat:
     last_id: int
     last_at: float
     lines: list[tuple[str, float, str]]  # (role, time, text)
+    profile: str = ""  # set by profiles.py
 
     def excerpt(self, limit: int) -> str:
         """The newest lines that fit, oldest first."""
@@ -221,8 +222,8 @@ def read(path: Path, session_id: str, skip_sources: list[str], about: str = "") 
     return Chat(session_id, head["title"] or "", head["source"], rows[-1]["id"], rows[-1]["timestamp"], lines)
 
 
-def recent_titles(path: Path, skip_sources: list[str], now: float, days: int = 14) -> list[str]:
-    """What the user has been busy with lately, by chat title."""
+def recent_titles(path: Path, skip_sources: list[str], now: float, days: int = 14) -> list[tuple[str, float]]:
+    """What the user has been busy with lately: chat titles and their time."""
     marks = ",".join("?" * len(skip_sources)) or "''"
     with closing(_open(path)) as db:
         rows = db.execute(
@@ -231,7 +232,13 @@ def recent_titles(path: Path, skip_sources: list[str], now: float, days: int = 1
                 GROUP BY title ORDER BY at DESC LIMIT 30""",
             (now - days * 86400, *skip_sources),
         ).fetchall()
-    return [r["title"] for r in rows]
+    return [(r["title"], r["at"]) for r in rows]
+
+
+def count(path: Path, skip_sources: list[str]) -> int:
+    marks = ",".join("?" * len(skip_sources)) or "''"
+    with closing(_open(path)) as db:
+        return int(db.execute(f"SELECT COUNT(*) FROM sessions WHERE source NOT IN ({marks})", skip_sources).fetchone()[0])
 
 
 def title(path: Path, session_id: str) -> str:

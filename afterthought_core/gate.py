@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import chats
+from . import profiles
 from .settings import KINDS, Settings
 from .store import Store
 
@@ -27,7 +27,7 @@ def _passed(now: float, since: float, minutes: float) -> bool:
 # -- when to think ----------------------------------------------------------
 
 
-def wake_reason(store: Store, db: Path, cfg: Settings, now: float) -> str | None:
+def wake_reason(store: Store, home: Path, cfg: Settings, now: float) -> str | None:
     """Why a run is due now ("follow_up" or "idea"), or None. This is what keeps idle ticks free."""
     if store.get("paused") or cfg.is_quiet(now):
         return None
@@ -43,7 +43,7 @@ def wake_reason(store: Store, db: Path, cfg: Settings, now: float) -> str | None
         return "follow_up"
     if cfg.gmail and store.get("mail_waiting") and _passed(now, store.get("mail_look", 0), cfg.mail_gap_minutes):
         return "follow_up"
-    if chats.finished(db, store.seen(), cfg, now, limit=1):
+    if profiles.finished(cfg, home, store.seen(), now, limit=1):
         return "follow_up"
     return "idea" if _idea_due(cfg, [r for r in today if r["mode"] == "idea"], now) else None
 

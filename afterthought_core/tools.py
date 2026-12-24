@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import JOB_THINK, MOBILE_PLUGIN, brief, chats, check, gate, github, google, mail, settings
+from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, profiles, settings
 from .hindsight import Hindsight
 from .store import SEARCHES, VERDICTS, Store
 
@@ -168,7 +168,7 @@ class Tools:
     def begin(self, args: dict[str, Any]) -> Any:
         cfg = settings.load()
         return brief.begin(
-            self.store(), settings.hermes_home() / "state.db", cfg, Hindsight.connect(cfg), time.time(), self.redact,
+            self.store(), settings.hermes_home(), cfg, Hindsight.every(cfg), time.time(), self.redact,
             self.execution(), lambda: self.agenda(cfg),
         )
 
@@ -220,19 +220,24 @@ class Tools:
         return reply if isinstance(reply, dict) else {}
 
     def memory(self, args: dict[str, Any]) -> Any:
-        memory = Hindsight.connect(settings.load())
-        if memory is None:
+        memories = Hindsight.every(settings.load())
+        if not memories:
             return {"error": "no Hindsight memory is set up here, use afterthought_chats"}
-        found = [self.redact(m) for m in memory.recall(str(args.get("query") or ""))]
-        self.add_evidence({"memory": "\n".join(found)} if found else {})
-        return {"ref": "memory", "memories": found}
+        query = str(args.get("query") or "")
+        # One after the other: a search is work for the server itself, and a small one gets too slow with several at once.
+        found = {m.ref: [self.redact(t) for t in texts] for m in memories if m.wake() and (texts := m.recall(query))}
+        self.add_evidence({ref: "\n".join(texts) for ref, texts in found.items()})
+        return {"found": [
+            {"ref": ref, "memories": texts} | ({"profile": name} if (name := profiles.named(ref)) else {})
+            for ref, texts in found.items()
+        ]}
 
     def chats(self, args: dict[str, Any]) -> Any:
         cfg, home = settings.load(), settings.hermes_home()
         query, ref = str(args.get("query") or "").strip(), str(args.get("chat") or "").strip()
         if ref:
             session_id = ref.removeprefix("chat:")
-            chat = chats.read(home / "state.db", session_id, cfg.skip_sources, query)
+            chat = profiles.read(cfg, home, session_id, query)
             if chat is None:
                 return {"error": f"there is no chat {ref} to read"}
             text = self.redact(chat.excerpt(cfg.chat_chars))
@@ -240,14 +245,13 @@ class Tools:
             return {"ref": f"chat:{session_id}", "title": chat.title, "last_message": brief.when(cfg, chat.last_at), "text": text}
         if not query:
             return {"error": "pass a query, a chat, or both"}
-        found = chats.search(
-            home, query, cfg.skip_sources, newest=bool(args.get("newest")), by_user=bool(args.get("by_user"))
-        )
+        found = profiles.search(cfg, home, query, newest=bool(args.get("newest")), by_user=bool(args.get("by_user")))
         for chat in found:
             chat["quotes"] = [self.redact(q) for q in chat["quotes"]]
         self.add_evidence({f"chat:{c['session_id']}": "\n".join(c["quotes"]) for c in found})
         return {"chats": [
             {"ref": f"chat:{c['session_id']}", "title": c["title"], "date": brief.when(cfg, c["at"]), "quotes": c["quotes"]}
+            | ({"profile": c["profile"]} if c["profile"] else {})
             for c in found
         ]}
 
@@ -343,9 +347,7 @@ class Tools:
             return "several notes of this run were not backed by their source, so this run sends no more"
         text = store.evidence_text(run_id, draft.source)
         if not text and draft.source.startswith("chat:"):  # a due thread names the chat it came from
-            chat = chats.read(
-                settings.hermes_home() / "state.db", draft.source.removeprefix("chat:"), cfg.skip_sources, draft.text
-            )
+            chat = profiles.read(cfg, settings.hermes_home(), draft.source.removeprefix("chat:"), draft.text)
             text = self.redact(chat.excerpt(cfg.chat_chars)) if chat else ""
         if not text and draft.source.startswith("mail:"):
             text = self.mail({"ref": draft.source}).get("text", "")
@@ -425,8 +427,12 @@ class Tools:
         read = {r["ref"]: r["text"] for r in store.rows("SELECT ref, text FROM evidence WHERE run_id=?", run["id"])}
         found = {clean_url(u.rstrip('"\\\',)]>')) for ref, text in read.items() if ref == SEARCHES or ref.startswith("http")
                  for u in re.findall(r"https?://[^\s\"<>\\]+", text)}
-        own = [text for ref, text in read.items() if ref.startswith(("chat:", "memory", "thought:"))]
-        own += [f"{t['title']} {t['detail']} {t['source']}" for t in store.open_threads() if not _from_others({t["source"]})]
+        # Others may write in the chats of another profile, a bot for a community for example. So those do not count here.
+        own = [text for ref, text in read.items() if ref.startswith(("chat:", "memory", "thought:")) and not profiles.named(ref)]
+        own += [
+            f"{t['title']} {t['detail']} {t['source']}" for t in store.open_threads()
+            if not _from_others({t["source"]}) and not profiles.named(t["source"])
+        ]
         return [u for u in _asked_urls(args) if clean_url(u) not in found and not _names_host("\n".join(own), u)]
 
     def silence(self, **_: Any) -> str | None:

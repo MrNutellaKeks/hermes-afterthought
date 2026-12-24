@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from . import chats, gate, mail
-from .hindsight import Hindsight
+from . import mail, profiles
+from .hindsight import Hindsight, ask_all
 from .settings import Settings
 from .store import Store
 
@@ -74,9 +74,15 @@ ANGLES = (
     "a smaller, simpler way to get what one of their projects is trying to do",
 )
 
+PROFILES = """
 
-def _task(cfg: Settings, text: str) -> str:
-    """The instructions with what the user added to them."""
+Entries with a profile come from other assistants of the same user on this machine: {names}. Follow them up like the rest. When a note is about one of them, say which, and that things continue there if they do."""
+
+
+def _task(cfg: Settings, home: Path, text: str) -> str:
+    """The instructions with the user's other profiles and what they added themselves."""
+    if names := [p.name for p in profiles.others(cfg, home)]:
+        text += PROFILES.format(names=", ".join(names))
     wishes = cfg.extra_instructions.strip()
     return f"{text}\n\nThe user adds this about notes and ideas. It never widens what you may do:\n{wishes}" if wishes else text
 
@@ -106,33 +112,33 @@ def _past(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def begin(
-    store: Store, db: Path, cfg: Settings, memory: Hindsight | None, now: float, redact: Callable[[str], str],
+    store: Store, home: Path, cfg: Settings, memories: list[Hindsight], now: float, redact: Callable[[str], str],
     execution: str = "", agenda: Callable[[], dict[str, Any]] = dict,
 ) -> dict[str, Any]:
     """Open a run: collect its material, note what counts as evidence, and return both with the task."""
     mode = store.get("next_mode") or "follow_up"
     _give_up_on_repeated_failures(store)
-    store.set("has_memory", memory is not None)
+    store.set("has_memory", bool(memories))
     today = when(cfg, now)
     if mode == "idea":
-        return _idea(store, db, cfg, memory, now, today, redact, execution)
+        return _idea(store, home, cfg, memories, now, today, redact, execution)
 
-    finished = chats.finished(db, store.seen(), cfg, now)
+    finished = profiles.finished(cfg, home, store.seen(), now)
     due = store.due_threads(now)
     first_today = store.get("lookahead_day") != cfg.day(now)
-    ahead, late = "", []
+    ahead: list[tuple[Hindsight, str]] = []
+    late: list[dict[str, Any]] = []
     mails, mail_marks = mail.look(store, cfg)
     store.set("mail_look", now)
     store.set("mail_waiting", 0)
     days = agenda() if first_today else {}
-    if memory is not None:
-        if cfg.late_thoughts:
-            late = memory.late_thoughts(set(store.get("thoughts_seen", [])))
-        if first_today and cfg.look_ahead:
-            ahead = memory.reflect(LOOK_AHEAD.format(today=today, days=cfg.look_ahead_days))
-            store.set("memory_error", memory.error)
+    if first_today and cfg.look_ahead:
+        ahead = _long_question(store, memories, LOOK_AHEAD.format(today=today, days=cfg.look_ahead_days))
+    if cfg.late_thoughts:  # after the long question, which wakes the daemons
+        known = set(store.get("thoughts_seen", []))
+        late = [t for m in memories for t in m.late_thoughts(known)]
     store.set("lookahead_day", cfg.day(now))
-    store.set("thoughts_seen", (store.get("thoughts_seen", []) + [t["number"] for t in late])[-200:])
+    store.set("thoughts_seen", (store.get("thoughts_seen", []) + [t["number"] for t in late])[-1000:])
     run_id = store.start_run(mode, {c.session_id: c.last_id for c in finished} | mail_marks, now, execution)
     store.add_evidence(
         run_id,
@@ -141,7 +147,7 @@ def begin(
         | {f"thought:{t['number']}": redact(t["text"]) for t in late}
         | {m.ref: redact(f"{m.label()}\n{when(cfg, m.at)}") for m in mails}
         | {ref: redact(json.dumps(entries, ensure_ascii=False)) for ref, entries in days.items()}
-        | ({"memory": redact(ahead)} if ahead else {}),
+        | {m.ref: redact(text) for m, text in ahead},
     )
     extra: dict[str, Any] = {}
     if mails:
@@ -154,18 +160,18 @@ def begin(
         extra["agenda"] = json.loads(redact(json.dumps(days, ensure_ascii=False)))
     return {
         "instructions": _task(
-            cfg, FOLLOW_UP + (MAIL if cfg.gmail else "") + (AGENDA.format(days=cfg.look_ahead_days) if days else "")
+            cfg, home, FOLLOW_UP + (MAIL if cfg.gmail else "") + (AGENDA.format(days=cfg.look_ahead_days) if days else "")
         ),
         "now": today,
         "limits": _limits(cfg),
         "finished_chats": [
-            {"ref": f"chat:{c.session_id}", "title": c.title, "last_message": when(cfg, c.last_at),
+            _of(c.profile) | {"ref": f"chat:{c.session_id}", "title": c.title, "last_message": when(cfg, c.last_at),
              "excerpt": redact(c.excerpt(cfg.chat_chars))}
             for c in finished
         ],
         "due_threads": [_thread(cfg, t) for t in due],
         "open_threads": [_thread(cfg, t) for t in store.open_threads()][:40],
-        "look_ahead": {"ref": "memory", "text": redact(ahead)} if ahead else None,
+        "look_ahead": [_of(m.name) | {"ref": m.ref, "text": redact(text)} for m, text in ahead],
         "late_thoughts": [
             {"ref": f"thought:{t['number']}", "chat": f"chat:{t['session_id']}", "text": redact(t["text"])} for t in late
         ],
@@ -176,30 +182,48 @@ def begin(
     }
 
 
+def _long_question(store: Store, memories: list[Hindsight], question: str) -> list[tuple[Hindsight, str]]:
+    """The answers there are. Which memory gave none, and why, is kept for status."""
+    answers = [(m, text) for m, text in ask_all(memories, lambda m: m.reflect(question)) if text]
+    store.set("memory_error", "; ".join(f"{m.name}: {m.error}" if m.name else m.error for m in memories if m.error))
+    return answers
+
+
+def _of(profile: str) -> dict[str, str]:
+    return {"profile": profile} if profile else {}
+
+
+def _headed(ref: str, text: str) -> str:
+    name = profiles.named(ref)
+    return f"From the profile {name}:\n{text}" if name else text
+
+
 def _idea(
-    store: Store, db: Path, cfg: Settings, memory: Hindsight | None, now: float, today: str,
+    store: Store, home: Path, cfg: Settings, memories: list[Hindsight], now: float, today: str,
     redact: Callable[[str], str], execution: str,
 ) -> dict[str, Any]:
-    about, unknown = "", "Nothing from long-term memory. Use afterthought_chats to learn about them."
-    if memory is not None:
+    about: dict[str, str] = {}
+    unknown = "Nothing from long-term memory. Use afterthought_chats to learn about them."
+    if memories:
         kept = store.get("about", {})  # one long question a day is enough for all ideas
-        about = kept.get("text", "") if kept.get("day") == cfg.day(now) else memory.reflect(ABOUT_USER.format(today=today))
-        if about:
-            store.set("about", {"day": cfg.day(now), "text": about})
-        store.set("memory_error", memory.error)
+        if kept.get("day") == cfg.day(now):
+            about = kept.get("texts", {})
+        if not about:
+            about = {m.ref: text for m, text in _long_question(store, memories, ABOUT_USER.format(today=today))}
+            store.set("about", {"day": cfg.day(now), "texts": about})
         unknown = "Long-term memory gave no summary. Use afterthought_memory and afterthought_chats to learn about them."
     angles = cfg.idea_angles or ANGLES
     done = store.one("SELECT COUNT(*) AS n FROM runs WHERE mode='idea' AND finished IS NOT NULL")["n"]
     run_id = store.start_run("idea", {}, now, execution)
-    store.add_evidence(run_id, {"memory": redact(about)} if about else {})
+    store.add_evidence(run_id, {ref: redact(text) for ref, text in about.items()})
     past = [n for n in store.notes(now - cfg.repeat_days * 86400, ("queued", "sent", "expired")) if n["kind"] == "idea"]
     return {
-        "instructions": _task(cfg, IDEA),
+        "instructions": _task(cfg, home, IDEA),
         "now": today,
         "limits": _limits(cfg),
         "angle": angles[done % len(angles)],
-        "about_the_user": redact(about) or unknown,
-        "busy_with": [redact(t) for t in chats.recent_titles(db, cfg.skip_sources, now)],
+        "about_the_user": redact("\n\n".join(_headed(ref, text) for ref, text in about.items())) or unknown,
+        "busy_with": [redact(t) for t in profiles.recent_titles(cfg, home, now)],
         "open_threads": [t["title"] for t in store.open_threads()][:20],
         "past_ideas": _past(past),
         "muted": store.get("muted", []),

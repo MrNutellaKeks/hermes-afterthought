@@ -5,16 +5,18 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Mapping
 from urllib.parse import quote
 
-from . import VERSION, settings
+from . import VERSION, profiles, settings
 from .settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -51,34 +53,109 @@ class Refused(OSError):
         self.code = code
 
 
+def _secrets_of(home: Path) -> Mapping[str, str]:
+    """The secrets of another profile, through Hermes, so that its own sources and rules apply."""
+    try:
+        from agent.secret_scope import build_profile_secret_scope
+
+        return build_profile_secret_scope(home)
+    except Exception as exc:  # a secret source that does not answer: go on as if there was no key
+        logger.warning("afterthought: no secrets for the profile %s: %s", home.name, exc)
+        return {}
+
+
+def _config(home: Path) -> dict[str, Any]:
+    try:
+        raw = json.loads((home / "hindsight" / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _bank_from(template: str, profile: str) -> str:
+    """The bank a template names, if the profile is all it depends on. Rendered the way the memory plugin does it."""
+    if set(re.findall(r"\{(.*?)\}", template)) != {"profile"}:
+        return ""
+    return re.sub(r"([-_])\1+", r"\1", template.replace("{profile}", profile)).strip("-_")
+
+
 @dataclass
 class Hindsight:
     url: str  # empty in embedded mode until the daemon is up
     bank: str
-    key: str = ""
-    profile: str = ""  # embedded mode only
+    key: str = field(default="", repr=False)
+    profile: str = ""  # Hindsight's own profile, embedded mode only
     error: str = ""  # why the last long question got no answer
+    name: str = ""  # the other Hermes profile this memory belongs to
+
+    @property
+    def ref(self) -> str:
+        return f"memory:{self.name}" if self.name else "memory"
+
+    @classmethod
+    def every(cls, cfg: Settings, home: Path | None = None) -> list["Hindsight"]:
+        """The memory of this profile and of the extra ones. A bank they share is only asked once."""
+        home = home or settings.hermes_home()
+        found = [own] if (own := cls.connect(cfg, home)) else []
+        for other in profiles.others(cfg, home):
+            memory = cls.of(other, own) if cfg.hindsight else None
+            if memory and not any(memory.same_as(m) for m in found):
+                found.append(memory)
+        return found
 
     @classmethod
     def connect(cls, cfg: Settings, home: Path | None = None) -> "Hindsight | None":
         """The server the Hindsight memory plugin uses, unless the settings name another one."""
         if not cfg.hindsight:
             return None
-        try:
-            raw = json.loads(((home or settings.hermes_home()) / "hindsight" / "config.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw = {}
-        # The same order the memory plugin goes by.
-        mode = str(raw.get("mode") or _secret("HINDSIGHT_MODE"))
-        named = str(raw.get("api_url") or _secret("HINDSIGHT_API_URL"))
-        key = _secret("HINDSIGHT_API_KEY")
-        if not (raw or mode or named or key or cfg.hindsight_url):
+        home = home or settings.hermes_home()
+        return cls._from(_config(home), _secret, profiles.own_name(home), cfg.hindsight_url, cfg.hindsight_bank)
+
+    @classmethod
+    def of(cls, other: profiles.Profile, own: "Hindsight | None") -> "Hindsight | None":
+        """The memory of another profile, by its own file and secrets only.
+
+        Without that file there is none: a new profile inherits the address and key of the old one, but not its bank."""
+        if not (raw := _config(other.home)):
             return None
-        bank = cfg.hindsight_bank or _secret("HINDSIGHT_BANK_ID") or str(raw.get("bank_id") or "") or "hermes"
-        if mode in EMBEDDED and not cfg.hindsight_url:
+        secrets = _secrets_of(other.home)
+        memory = cls._from(raw, lambda name: secrets.get(name) or "", other.name)
+        if memory:
+            memory.name = other.name
+            if not memory.key and own and own.url and own.url == memory.url:  # never hand a key to another server
+                memory.key = own.key
+        return memory
+
+    @classmethod
+    def _from(
+        cls, raw: dict[str, Any], secret: Callable[[str], str], profile: str, url: str = "", bank: str = ""
+    ) -> "Hindsight | None":
+        # The same order the memory plugin goes by.
+        mode = str(raw.get("mode") or secret("HINDSIGHT_MODE"))
+        named = str(raw.get("api_url") or secret("HINDSIGHT_API_URL"))
+        key = str(raw.get("apiKey") or raw.get("api_key") or secret("HINDSIGHT_API_KEY"))
+        if not (raw or mode or named or key or url):
+            return None
+        bank = (
+            bank or _bank_from(str(raw.get("bank_id_template") or ""), profile) or secret("HINDSIGHT_BANK_ID")
+            or str(raw.get("bank_id") or "") or "hermes"
+        )
+        if mode in EMBEDDED and not url:
             return cls("", bank, key, str(raw.get("profile") or "hermes"))
-        url = cfg.hindsight_url or named or (LOCAL_URL if mode == "local_external" else CLOUD_URL)
+        url = url or named or (LOCAL_URL if mode == "local_external" else CLOUD_URL)
         return cls(url.rstrip("/"), bank, key)
+
+    def same_as(self, other: "Hindsight") -> bool:
+        return (self.url, self.profile, self.bank) == (other.url, other.profile, other.bank)
+
+    def wake(self) -> bool:
+        """Make sure there is a server to ask. Only embedded mode has anything to do here."""
+        try:
+            self.url = self.url or self._daemon_url(start=True)
+        except OSError as exc:
+            logger.warning("afterthought: Hindsight did not start: %s", exc)
+            self.error = str(exc)[:200]
+        return bool(self.url)
 
     def _daemon_url(self, start: bool) -> str:
         """Where the embedded daemon listens, or "" while it sleeps. It stops by itself after a few idle minutes."""
@@ -147,25 +224,30 @@ class Hindsight:
 
     def recall(self, query: str, limit: int = 8) -> list[str]:
         try:
-            reply = self._call("POST", "/memories/recall", {"query": query, "budget": "low", "max_tokens": 1500}, 45)
+            reply = self._call("POST", "/memories/recall", {"query": query, "budget": "low", "max_tokens": 1500}, 90)
         except (OSError, ValueError) as exc:
             logger.warning("afterthought: Hindsight recall failed: %s", exc)
             return []
         return [str(r["text"]) for r in reply.get("results") or [] if r.get("text")][:limit]
 
-    def late_thoughts(self, known: set[int]) -> list[dict[str, Any]]:
+    def late_thoughts(self, known: set[Any]) -> list[dict[str, Any]]:
         """Thoughts Hindsight wrote after a chat had ended, so no agent ever got them."""
         found: list[dict[str, Any]] = []
+        own = profiles.Profile(self.name, Path())
         try:
+            if self.name and not self.url:  # not worth starting the daemon of another profile for
+                self.url = self._daemon_url(start=False)
+                if not self.url:
+                    return []
             sessions = self._call("GET", "/sessions?limit=15").get("items") or []
             for s in sessions:
                 if int(s.get("thought_count") or 0) <= int(s.get("acked_thought") or 0):
                     continue
                 detail = self._call("GET", f"/sessions/{quote(s['session_id'], safe='')}")
                 found += [
-                    {"number": t["number"], "session_id": s["session_id"], "text": t["text"]}
+                    {"number": own.key(t["number"]), "session_id": own.key(s["session_id"]), "text": t["text"]}
                     for t in detail.get("thoughts") or []
-                    if t["seq"] > int(s.get("acked_thought") or 0) and t["number"] not in known
+                    if t["seq"] > int(s.get("acked_thought") or 0) and own.key(t["number"]) not in known
                 ]
         except Refused as exc:
             if exc.code != 404:  # 404: a server without sessions
@@ -173,3 +255,12 @@ class Hindsight:
         except (OSError, ValueError, KeyError) as exc:
             logger.warning("afterthought: Hindsight sessions failed: %s", exc)
         return found[:5]
+
+
+def ask_all(memories: list[Hindsight], ask: Callable[[Hindsight], Any]) -> list[tuple[Hindsight, Any]]:
+    """The same long question to every memory that is up. All at once, because one takes minutes, most of them a model's."""
+    awake = [m for m in memories if m.wake()]  # daemons start one after the other
+    if not awake:
+        return []
+    with ThreadPoolExecutor(len(awake)) as pool:
+        return list(zip(awake, pool.map(ask, awake)))

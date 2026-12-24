@@ -50,7 +50,7 @@ There are two kinds.
 
 It gets everything new at once, whatever woke it:
 
-- the new part of up to six finished chats. On the very first run that goes back seven days
+- the new part of up to six finished chats, from [other profiles](profiles.md) too if you add them. On the very first run that goes back seven days
 - the threads that are due, and a list of the open ones
 - new mail, by sender and subject
 - on the first run of a day, the next three days: Hindsight's answer and your calendars

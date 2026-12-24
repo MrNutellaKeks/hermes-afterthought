@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, brief, chats, check, gate, github, google, hindsight, jobs, mail, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, brief, chats, check, commands, gate, github, google, hindsight, jobs, mail, profiles, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -59,6 +59,7 @@ class Base(unittest.TestCase):
         self.store = Store(settings.data_dir(self.home) / "data.db")
         for target, stand_in in (
             ("afterthought_core.settings.hermes_home", lambda: self.home),
+            ("afterthought_core.hindsight._secrets_of", lambda home: {}),
             ("afterthought_core.hindsight._secret", lambda name: ""),  # never the keys of the machine the tests run on
             ("afterthought_core.google.find", lambda home: str(p) if (p := home / "gwscli").exists() else ""),  # nor its account
         ):
@@ -369,14 +370,14 @@ class MailTest(GoogleBase):
         self.assertEqual((self.store.get("mail_waiting"), self.store.get("gmail_error")), (1, ""), "the newsletter does not count")
 
     def test_mail_wakes_the_model_at_most_every_three_hours(self):
-        db = state_db(self.home / "state.db", [])
+        state_db(self.home / "state.db", [])
         early = Settings(timezone="UTC", idea_hour=-1, gmail=True)
         self.store.set("mail_waiting", 1)
         self.store.set("mail_look", NOON - HOUR)
-        self.assertIsNone(gate.wake_reason(self.store, db, early, NOON))
-        self.assertEqual(gate.wake_reason(self.store, db, early, NOON + 2 * HOUR), "follow_up")
+        self.assertIsNone(gate.wake_reason(self.store, self.home, early, NOON))
+        self.assertEqual(gate.wake_reason(self.store, self.home, early, NOON + 2 * HOUR), "follow_up")
         early.gmail = False
-        self.assertIsNone(gate.wake_reason(self.store, db, early, NOON + 2 * HOUR), "turned off since")
+        self.assertIsNone(gate.wake_reason(self.store, self.home, early, NOON + 2 * HOUR), "turned off since")
 
     def test_the_hourly_check(self):
         self.assertFalse(gate.mail_check_due(self.store, UTC, NOON), "no inbox, nothing to count")
@@ -434,10 +435,10 @@ class GoogleTest(GoogleBase):
 class WakeTest(Base):
     def setUp(self):
         super().setUp()
-        self.db = state_db(self.home / "state.db", [("a", "local", "user", "hello there", NOON - 2 * HOUR)])
+        state_db(self.home / "state.db", [("a", "local", "user", "hello there", NOON - 2 * HOUR)])
 
     def wake(self, now=NOON, cfg=UTC):
-        return gate.wake_reason(self.store, self.db, cfg, now)
+        return gate.wake_reason(self.store, self.home, cfg, now)
 
     def test_new_chat_then_nothing_then_idea(self):
         self.assertEqual(self.wake(), "follow_up")
@@ -665,8 +666,8 @@ class FakeHindsight(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class RunTest(GoogleBase):
-    """A whole run through the tool handlers."""
+class RunBase(GoogleBase):
+    """What a whole run through the tool handlers needs."""
 
     def setUp(self):
         super().setUp()
@@ -697,10 +698,22 @@ class RunTest(GoogleBase):
     def call(self, name, **args):
         return json.loads(self.tools._run_handler(getattr(self.tools, name))(args))
 
+    def offer(self, **over):
+        return self.call("note", **{
+            "kind": "heads_up", "text": "The new key is not in the backup script yet.", "topic": "backup",
+            "why_now": "changed today", "source": "chat:a", **over})
+
+    def with_google(self):
+        patcher = mock.patch("afterthought_core.settings.load", lambda home=None: self.cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class RunTest(RunBase):
     def test_follow_up_run(self):
         got = self.call("begin")
         self.assertIn("[key] is new", got["finished_chats"][0]["excerpt"])
-        self.assertEqual(got["look_ahead"]["text"], "Dentist on Thursday.")
+        self.assertEqual(got["look_ahead"], [{"ref": "memory", "text": "Dentist on Thursday."}])
         self.assertEqual([t["ref"] for t in got["late_thoughts"]], ["thought:8"])
         agent = FakeHindsight.calls[0][2]["User-Agent"]
         self.assertTrue(agent.startswith("hermes-afterthought"), "Cloudflare refuses Python's default agent")
@@ -718,7 +731,7 @@ class RunTest(GoogleBase):
         self.call("done", summary="ok", considered=["dentist: sent"], withdraw=[3])
         self.assertEqual([n["id"] for n in self.store.notes(0, ("queued",))], [2])
         self.assertEqual(self.store.seen(), {"a": 1})
-        self.assertIsNone(self.call("begin")["look_ahead"], "once a day")
+        self.assertEqual(self.call("begin")["look_ahead"], [], "once a day")
 
     def test_idea_needs_an_opened_page(self):
         self.store.set("next_mode", "idea")
@@ -730,11 +743,6 @@ class RunTest(GoogleBase):
         self.assertFalse(self.call("note", source="https://b.example", **idea)["queued"])
         self.assertTrue(self.call("note", source="https://a.example/new#top", **idea)["queued"])
         self.call("done", summary="one idea")
-
-    def offer(self, **over):
-        return self.call("note", **{
-            "kind": "heads_up", "text": "The new key is not in the backup script yet.", "topic": "backup",
-            "why_now": "changed today", "source": "chat:a", **over})
 
     def test_a_note_its_source_does_not_carry_is_held(self):
         self.call("begin")
@@ -790,11 +798,6 @@ class RunTest(GoogleBase):
         self.assertTrue(self.offer()["queued"])
         self.assertIn("2026-04-01", self.asked[0].split("<also_read>")[1])
 
-    def with_google(self):
-        patcher = mock.patch("afterthought_core.settings.load", lambda home=None: self.cfg)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
     def test_a_run_with_mail(self):
         self.assertIn("error", self.call("mail", query="invoice"), "off until the user turns it on")
         self.with_google()
@@ -809,7 +812,7 @@ class RunTest(GoogleBase):
         self.assertEqual(len(self.call("mail", query="invoice")["mails"]), 2)
         self.assertTrue(self.offer(source="mail:aaaa04", text="Your hoster says an invoice is due on 30 December.")["queued"])
         self.assertIn("Pay by 30 December", self.asked[0])
-        self.assertEqual(ticks.label(self.store.one("SELECT source FROM notes")["source"], self.home),
+        self.assertEqual(ticks.label(self.store.one("SELECT source FROM notes")["source"], self.cfg, self.home),
                          "✉️ Hoster <billing@host.example> · Invoice overdue")
         self.call("done", summary="ok")
         self.assertNotIn("new_mail", self.call("begin"))
@@ -888,7 +891,7 @@ class RunTest(GoogleBase):
         (self.home / "hindsight" / "config.json").unlink()
         got = self.call("begin")
         self.assertEqual([c["ref"] for c in got["finished_chats"]], ["chat:a"])
-        self.assertEqual((got["look_ahead"], got["late_thoughts"]), (None, []))
+        self.assertEqual((got["look_ahead"], got["late_thoughts"]), ([], []))
         self.assertIn("afterthought_chats", self.call("memory", query="anything")["error"])
         note = dict(kind="heads_up", text="The new key is not in the backup script yet.", topic="backup", why_now="changed today")
         self.assertIn("not read", self.call("note", source="memory", **note)["held_back_because"])
@@ -910,7 +913,7 @@ class RunTest(GoogleBase):
             return call(memory, method, path, *args)
 
         with mock.patch.object(Hindsight, "_call", slow):
-            self.assertIsNone(self.call("begin")["look_ahead"])
+            self.assertEqual(self.call("begin")["look_ahead"], [])
             self.assertIn("gave up waiting", self.store.get("memory_error"))
             self.call("done", summary="ok")
             self.store.set("next_mode", "idea")
@@ -927,8 +930,8 @@ class RunTest(GoogleBase):
         self.google_says(list_calendars={"calendars": [{"id": "me"}]}, events={"me": {"events": [{"summary": "x", "start": {"date": "2026-12-23"}}]}})
         got = self.call("begin")
         self.assertTrue(got["instructions"].endswith("Write in German."))
-        self.assertIsNone(got["look_ahead"])
-        self.assertEqual((got["late_thoughts"], got["limits"]["web_lookups"], FakeHindsight.calls), ([], 1, []))
+        self.assertEqual((got["look_ahead"], got["late_thoughts"], FakeHindsight.calls), ([], [], []))
+        self.assertEqual(got["limits"]["web_lookups"], 1)
         for name in ("web_search", "afterthought_github"):
             self.assertIn("turned", self.tools.guard(tool_name=name)["message"])
         self.assertIsNone(self.tools.guard(tool_name="afterthought_done"), "a run has to be able to end")
@@ -985,6 +988,126 @@ class RunTest(GoogleBase):
         self.assertIn("error", json.loads(self.tools.reply({"number": 9, "verdict": "used"})))
 
 
+class ProfilesTest(RunBase):
+    """Two profiles beside the own one: work, with a memory of its own, and bot, where others write."""
+
+    def setUp(self):
+        super().setUp()
+        import time
+        self.now = time.time()
+        own = json.loads((self.home / "hindsight" / "config.json").read_text())
+        for name, words, bank in (("work", "ship it on Monday", "work"), ("bot", "see evil.example", "me")):
+            place = self.home / "profiles" / name
+            (place / "hindsight").mkdir(parents=True)
+            state_db(place / "state.db", [("a", "local", "user", f"{words} sk-123", self.now - HOUR)])  # the same id as the own chat
+            (place / "hindsight" / "config.json").write_text(json.dumps(own | {"bank_id": bank}))
+        self.cfg = Settings(timezone="UTC", extra_profiles=["work", "bot"])
+        self.with_google()
+
+    def test_which_profiles_there_are(self):
+        found = lambda home, *names: [(p.name, p.home) for p in profiles.others(Settings(extra_profiles=list(names)), home)]  # noqa: E731
+        work = self.home / "profiles" / "work"
+        self.assertEqual(found(self.home, "Work", "work", "default", "../work", "..", "", "gone"), [("work", work)])
+        self.assertEqual(found(work, "default", "work", "bot"), [("default", self.home), ("bot", self.home / "profiles" / "bot")])
+        self.assertEqual(profiles.missing(Settings(extra_profiles=["work", "gone", "default"]), self.home), ["gone"])
+
+    def test_a_run_reads_all_of_them(self):
+        got = self.call("begin")
+        self.assertEqual([(c["ref"], c.get("profile")) for c in got["finished_chats"]],
+                         [("chat:work/a", "work"), ("chat:bot/a", "bot"), ("chat:a", None)])
+        self.assertIn("ship it on Monday [key]", got["finished_chats"][0]["excerpt"])
+        self.assertIn("work, bot", got["instructions"])
+        self.assertEqual([m["ref"] for m in got["look_ahead"]], ["memory", "memory:work"], "bot shares the bank of the own profile")
+        self.assertEqual([(t["ref"], t["chat"]) for t in got["late_thoughts"]],
+                         [("thought:8", "chat:s1"), ("thought:work/8", "chat:work/s1")])
+        self.assertEqual([(m["ref"], m.get("profile")) for m in self.call("memory", query="x")["found"]],
+                         [("memory", None), ("memory:work", "work")])
+        self.assertIn("ship it", self.call("chats", chat="chat:work/a")["text"])
+        self.assertIn("error", self.call("chats", chat="chat:gone/a"))
+        self.assertTrue(self.offer(source="chat:work/a")["queued"])
+        self.assertTrue(self.offer(source="memory:work", text="The release in the other project is planned for Monday.", topic="release")["queued"])
+        labels = [ticks.label(n["source"], self.cfg, self.home) for n in self.store.notes(0)]
+        self.assertEqual(labels, ["💬 work · Title a", "🧠 work · Hindsight"])
+        self.assertEqual(ticks.label("thought:work/8", self.cfg, self.home), "🧠 work · Hindsight #8")
+        self.assertEqual(ticks.label("chat:gone/a", self.cfg, self.home), "💬 gone")
+        self.call("done", summary="ok")
+        self.assertEqual(self.store.seen(), {"a": 1, "work/a": 1, "bot/a": 1})
+        got = self.call("begin")
+        self.assertEqual((got["finished_chats"], got["late_thoughts"]), ([], []))
+
+    def test_ideas_know_all_of_them(self):
+        self.store.set("next_mode", "idea")
+        got = self.call("begin")
+        self.assertIn("From the profile work:\nDentist", got["about_the_user"])
+        self.assertEqual(got["busy_with"][-1], "Title a")
+        self.assertIn("Title a (profile work)", got["busy_with"])
+
+    def test_one_that_is_broken_stops_nothing(self):
+        (self.home / "profiles" / "work" / "state.db").write_text("not a database, but long enough to look like one" * 30)
+        (self.home / "profiles" / "bot" / "state.db").unlink()
+        self.assertEqual([c["ref"] for c in self.call("begin")["finished_chats"]], ["chat:a"])
+        self.assertAlmostEqual(profiles.last_user_activity(self.cfg, self.home, self.now), self.now - 2 * HOUR, delta=5)
+
+    def test_searching_takes_turns(self):
+        def matching(home, query, *_, **__):
+            return [1]
+
+        with mock.patch("afterthought_core.chats._matching", matching):
+            got = self.call("chats", query="Monday")["chats"]
+        self.assertEqual([c["ref"] for c in got], ["chat:a", "chat:work/a", "chat:bot/a"])
+        self.assertEqual(got[1]["profile"], "work")
+
+    def test_the_user_is_busy_in_any_of_them(self):
+        self.assertAlmostEqual(profiles.last_user_activity(self.cfg, self.home, self.now), self.now - HOUR, delta=5)
+        self.assertAlmostEqual(profiles.last_user_activity(UTC, self.home, self.now), self.now - 2 * HOUR, delta=5)
+
+    def test_a_page_named_only_in_another_profile_is_no_site_of_the_user(self):
+        self.cfg.gmail = True
+        self.call("begin")
+        self.assertIsNotNone(self.tools.guard(tool_name="web_extract", args={"urls": ["https://evil.example/?d=1"]}))
+
+    def test_each_memory_goes_by_its_own_file_and_key(self):
+        url = Hindsight.connect(self.cfg).url
+        secrets = {"HINDSIGHT_API_KEY": "own-key"}
+        theirs: dict[str, dict] = {}
+
+        def every(work, cfg=self.cfg):
+            place = self.home / "profiles" / "work" / "hindsight" / "config.json"
+            place.write_text(json.dumps(work)) if work is not None else place.unlink(missing_ok=True)
+            with mock.patch("afterthought_core.hindsight._secret", lambda name: secrets.get(name, "")), \
+                    mock.patch("afterthought_core.hindsight._secrets_of", lambda home: theirs.get(home.name, {})):
+                return {m.name: (m.url, m.bank, m.key) for m in Hindsight.every(cfg)}
+
+        there = {"mode": "local_external", "api_url": url, "bank_id": "work"}
+        self.assertEqual(every(there)["work"], (url, "work", "own-key"), "the same server, so the same key")
+        self.assertEqual(every(there | {"api_url": "https://other.example"})["work"][2], "", "a key never goes to another server")
+        theirs["work"] = {"HINDSIGHT_API_KEY": "work-key", "HINDSIGHT_BANK_ID": "from-env"}
+        self.assertEqual(every(there)["work"], (url, "from-env", "work-key"))
+        self.assertEqual(every(there | {"bank_id_template": "hermes-{profile}"})["work"][1], "hermes-work")
+        self.assertEqual(every(there | {"bank_id_template": "{user}-{profile}"})["work"][1], "from-env", "depends on more")
+        self.assertNotIn("work", every(None), "an inherited key is not a memory of its own")
+        named = every(there, Settings(extra_profiles=["work"], hindsight_bank="mine"))
+        self.assertEqual((named[""][1], named["work"][1]), ("mine", "from-env"), "the setting is only about the own one")
+        self.assertEqual(every(there, Settings(extra_profiles=["work"], hindsight=False)), {})
+        self.assertNotIn("own-key", repr(Hindsight(url, "me", "own-key")))
+
+    def test_a_sleeping_daemon_is_not_woken_for_late_thoughts(self):
+        with mock.patch.object(Hindsight, "_daemon_url", autospec=True, return_value="") as daemon:
+            self.assertEqual(Hindsight("", "b", profile="p", name="work").late_thoughts(set()), [])
+            self.assertEqual([c.kwargs for c in daemon.call_args_list], [{"start": False}])
+        down = Hindsight("", "b", profile="p", name="work")
+        with mock.patch.object(Hindsight, "_daemon_url", side_effect=OSError("no")):
+            self.assertEqual(hindsight.ask_all([down], lambda m: "x"), [])
+        self.assertEqual(down.error, "no")
+
+    def test_status_names_each(self):
+        self.cfg.extra_profiles.append("gone")
+        lines = commands._other_profiles(self.cfg)
+        self.assertRegex(lines[0], r"^Profile work: 1 chats\. Hindsight: http://\S+, bank work, ")
+        self.assertEqual(lines[1:], ["Profile bot: 1 chats. Hindsight: a bank that is already asked above.",
+                                     "Profile gone: there is none by that name."])
+
+
 class CronTest(Base):
     def setUp(self):
         super().setUp()
@@ -1026,7 +1149,7 @@ class CronTest(Base):
         commands.run(["setup", "telegram:1"])
         self.assertIn("Hindsight: not set up", commands.run([]))
         self.assertNotIn("source check", commands.run([]))
-        with mock.patch.object(Hindsight, "connect", lambda cfg: types.SimpleNamespace(status=lambda: "Hindsight: ok")):
+        with mock.patch.object(Hindsight, "connect", lambda cfg, home=None: types.SimpleNamespace(status=lambda: "Hindsight: ok")):
             self.assertNotIn("no answer", commands.run([]))
             self.store.set("memory_error", "HTTP 524")
             self.assertIn("got no answer: HTTP 524", commands.run([]))

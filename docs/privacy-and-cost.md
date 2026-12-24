@@ -23,6 +23,7 @@ As with any agent that reads the web and private data, a malicious page could tr
 ## Everything it touches
 
 - reads your chats from Hermes' `state.db`, never writes there
+- with `extra_profiles`, does the same in those profiles, reads their `hindsight/config.json` and asks for their `HINDSIGHT_API_KEY` through Hermes
 - reads `hindsight/config.json` for the server address, asks for `HINDSIGHT_API_KEY` through Hermes, and sends questions and searches to that server
 - in embedded mode, starts the Hindsight daemon you already use, without passing on Hermes' keys
 - runs `gh` with fixed, read-only commands, signed in as you

@@ -121,6 +121,7 @@ How to connect it: [Mail and calendar](mail-and-calendar.md).
 | Setting | Default | Range | |
 |---|---|---|---|
 | `skip_sources` | cron, subagent, oneshot, a2a, api_server, tool | | kinds of chats it never reads. Add `discord` or `telegram` if others write there |
+| `extra_profiles` | empty | | names of [other Hermes profiles](profiles.md) to follow up too |
 | `blocked_tools` | empty | | tools a run may not use: `web_search`, `web_extract`, `afterthought_github`, `afterthought_memory`, `afterthought_chats`, `afterthought_mail` |
 | `extra_tools` | empty | | more tools a run may use. This opens the read-only guard, so only add tools that cannot change anything |
 | `gh_config_dir` | empty | | only if `gh` is signed in with its own `GH_CONFIG_DIR` |

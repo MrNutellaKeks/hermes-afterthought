@@ -28,7 +28,9 @@ If the number is 0 or the bank is not yours, set `hindsight_bank`. It also tells
 | Hindsight Cloud | nothing |
 | Own server, address in the file or in `HINDSIGHT_API_URL` | nothing |
 | Embedded mode (`local_embedded`) | nothing. The daemon stops when idle, so a run starts it again when it needs it. So far only tested against a stand-in, not a real daemon: please report how it goes |
-| Several banks or a bank template | set `hindsight_bank`. Afterthought reads one bank |
+| A bank template with nothing but `{profile}` | nothing |
+| Another bank template, or several banks | set `hindsight_bank`. Afterthought reads one bank per profile |
+| Several Hermes profiles | see [Several Hermes profiles](profiles.md) |
 
 If Hindsight is down or takes longer than four minutes, a run carries on without it. `hindsight: false` leaves it out altogether.
 

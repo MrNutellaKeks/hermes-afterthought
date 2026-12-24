@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.3.0
+version: 0.4.0
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -71,6 +71,7 @@ config_schema:
   hindsight_url: {type: str, default: "", label: "Hindsight: address", description: "Empty uses what the Hindsight memory plugin uses."}
   hindsight_bank: {type: str, default: "", label: "Hindsight: bank", description: "Empty uses what the Hindsight memory plugin uses."}
   skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: "Access: kinds of chats it never reads", description: "For example discord, if others write there."}
+  extra_profiles: {type: list, default: [], label: "Access: other profiles to follow up", description: "Names of Hermes profiles on this machine. Their chats and their Hindsight are read too."}
   blocked_tools: {type: list, default: [], label: "Access: tools a run may not use", description: "For example web_search or afterthought_github."}
   extra_tools: {type: list, default: [], label: "Access: more tools a run may use", description: "This opens the read-only guard. Only add tools that cannot change anything."}
   gh_config_dir: {type: str, default: "", label: "Access: folder of the GitHub sign-in", description: "Only when gh is signed in with its own GH_CONFIG_DIR."}

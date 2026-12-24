@@ -106,6 +106,7 @@ class Settings:
     hindsight_bank: str = ""
     # reach
     skip_sources: list[str] = _names("cron", "subagent", "oneshot", "a2a", "api_server", "tool")
+    extra_profiles: list[str] = _names()
     blocked_tools: list[str] = _names()
     extra_tools: list[str] = _names()
     gh_config_dir: str = ""

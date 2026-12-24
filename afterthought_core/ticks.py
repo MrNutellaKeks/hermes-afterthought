@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import JOB_SPEAK, chats, gate, mail, settings
+from . import JOB_SPEAK, gate, mail, profiles, settings
 from .store import Store
 
 
@@ -23,10 +23,10 @@ def think(home: Path) -> None:
     try:
         store = Store(settings.data_dir(home) / "data.db")
         cfg, now = settings.load(home), time.time()
-        mode = store.get("force") or gate.wake_reason(store, home / "state.db", cfg, now)
+        mode = store.get("force") or gate.wake_reason(store, home, cfg, now)
         if not mode and gate.mail_check_due(store, cfg, now):
             mail.check(store, cfg, now)
-            mode = gate.wake_reason(store, home / "state.db", cfg, now)
+            mode = gate.wake_reason(store, home, cfg, now)
         if mode:
             store.set("force", None)
             store.set("next_mode", mode)
@@ -51,12 +51,12 @@ def _next_text(home: Path, now: float) -> str:
     cfg = settings.load(home)
     store = Store(settings.data_dir(home) / "data.db")
     _requeue_undelivered(store, home, now)
-    note = gate.next_note(store, cfg, now, chats.last_user_activity(home / "state.db", cfg.skip_sources, now))
+    note = gate.next_note(store, cfg, now, profiles.last_user_activity(cfg, home, now))
     if note is None:
         return ""
     # Marked before it is printed: a crash in between loses one note, the other order could repeat it forever.
     store.write("UPDATE notes SET state='sent', sent_at=? WHERE id=?", now, note["id"])
-    return gate.render(note, label(note["source"], home))
+    return gate.render(note, label(note["source"], cfg, home))
 
 
 def _requeue_undelivered(store: Store, home: Path, now: float) -> None:
@@ -74,12 +74,17 @@ def _requeue_undelivered(store: Store, home: Path, now: float) -> None:
         store.write("UPDATE notes SET state='queued', sent_at=NULL WHERE id=?", last["id"])
 
 
-def label(source: str, home: Path) -> str:
+def label(source: str, cfg: settings.Settings, home: Path) -> str:
     """Where a note comes from, short enough for a chat line and the same in every language."""
     kind, _, rest = source.partition(":")
+    profile = profiles.named(source)
+    where = f"{profile} · " if profile else ""
     if kind == "chat":
-        title = chats.title(home / "state.db", rest)
-        return f"💬 {title}" if title else "💬"
+        return f"💬 {where}{profiles.title(cfg, home, rest)}".strip(" ·")
+    if kind == "memory":
+        return f"🧠 {where}Hindsight"
+    if kind == "thought":
+        return f"🧠 {where}Hindsight #{rest.rpartition('/')[2]}"
     if kind == "github":
         repo, _, number = rest.partition("#")
         return f"https://github.com/{repo}" + (f"/issues/{number}" if number else "")
@@ -87,4 +92,4 @@ def label(source: str, home: Path) -> str:
         return source
     if kind == "mail":
         return f"✉️ {rest.partition('|')[2]}".strip()
-    return {"memory": "🧠 Hindsight", "thought": f"🧠 Hindsight #{rest}", "calendar": "📅", "google_calendar": "📅", "reminders": "☑️"}.get(kind, source)
+    return {"calendar": "📅", "google_calendar": "📅", "reminders": "☑️"}.get(kind, source)

@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, settings
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, profiles, settings
 from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
@@ -35,6 +35,23 @@ def _memory(store: Store, cfg: settings.Settings) -> str:
     trouble = store.get("memory_error")
     late = f"\nIts last long question (look ahead or idea) got no answer: {trouble}. That run went on without it." if trouble else ""
     return memory.status() + late
+
+
+def _other_profiles(cfg: settings.Settings) -> list[str]:
+    if not cfg.extra_profiles:
+        return []
+    home = settings.hermes_home()
+    asked = {m.name: m for m in Hindsight.every(cfg)}
+    lines = []
+    for other in profiles.others(cfg, home):
+        if other.name in asked:
+            memory = asked[other.name].status()
+        elif cfg.hindsight and Hindsight.of(other, None):
+            memory = "Hindsight: a bank that is already asked above."
+        else:
+            memory = "Hindsight: none."
+        lines.append(f"Profile {other.name}: {profiles.reach(cfg, other)}. {memory}")
+    return lines + [f"Profile {name}: there is none by that name." for name in profiles.missing(cfg, home)]
 
 
 GOOGLE = {
@@ -86,13 +103,13 @@ class Commands:
             return "Where should notes go? For example: afterthought setup telegram:12345 (or run it in that chat)."
         jobs.setup(self.ctx, deliver)
         store, cfg = self.store(), settings.load()
-        store.set("has_memory", Hindsight.connect(cfg) is not None)
+        store.set("has_memory", bool(Hindsight.every(cfg)))
         store.set("schedules", [cfg.think_schedule, cfg.speak_schedule])
         store.set("paused", False)
         return (
             f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day, never between "
             f"{cfg.quiet_start} and {cfg.quiet_end}. See /afterthought why for what it thinks about.\n"
-            f"{_memory(store, cfg)}"
+            + "\n".join([_memory(store, cfg), *_other_profiles(cfg)])
         )
 
     def _do_status(self, rest: list[str], here: str) -> str:
@@ -110,6 +127,7 @@ class Commands:
             f"Open threads: {len(store.open_threads())}. Limit today: {gate.daily_limit(store, cfg, now)}.",
             f"Last run {cfg.local(run['finished']):%d.%m. %H:%M}: {run['summary']}" if run else "No run finished yet.",
             _memory(store, cfg),
+            *_other_profiles(cfg),
         ]
         for key, (name, _) in GOOGLE.items():
             if getattr(cfg, key):

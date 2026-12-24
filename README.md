@@ -78,6 +78,7 @@ Answer a note as you would answer a person. The assistant has the note in its co
 | [Settings](docs/settings.md) | every setting, with a short list of the ones most people need |
 | [Mail and calendar](docs/mail-and-calendar.md) | connect Gmail, Google Calendar or the phone, and what happens with your mail |
 | [Hindsight](docs/hindsight.md) | with it, without it, and how Thoughts fit in |
+| [Several profiles](docs/profiles.md) | follow up on the chats of your other Hermes profiles too |
 | [Privacy and cost](docs/privacy-and-cost.md) | who gets to see what, what is stored, tokens per run |
 | [Troubleshooting](docs/troubleshooting.md) | no notes, wrong times, Hindsight behind Cloudflare |
 | [Development](docs/development.md) | code map, tests, adding a setting |
