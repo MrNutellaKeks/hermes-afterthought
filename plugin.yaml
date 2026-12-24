@@ -1,5 +1,5 @@
 name: afterthought
-version: 0.5.0
+version: 0.6.0
 manifest_version: 2
 api_version: 1
 description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
@@ -30,12 +30,14 @@ config_schema:
   quiet_end: {type: str, default: "08:00", label: "Notes: quiet hours end", description: "HH:MM. The same time as the start turns quiet hours off."}
   weekend_quiet_start: {type: str, default: "", label: "Notes: quiet hours start, weekend", description: "HH:MM, for the nights before Saturday and Sunday. Empty is the same as on weekdays."}
   weekend_quiet_end: {type: str, default: "", label: "Notes: quiet hours end, weekend", description: "HH:MM, on Saturday and Sunday morning. Empty is the same as on weekdays."}
-  note_kinds: {type: list, default: [heads_up, answer, prepared, follow_up, idea], label: "Notes: kinds", description: "Remove the kinds you do not want."}
+  note_kinds: {type: list, default: [heads_up, answer, prepared, follow_up, reminder, idea], label: "Notes: kinds", description: "Remove the kinds you do not want."}
   note_length: {type: int, default: 700, label: "Notes: longest length", description: "Characters, 100 to 3000."}
   note_expires_hours: {type: int, default: 36, label: "Notes: hours until a note expires", description: "A note that could not be sent by then is dropped."}
   waiting_notes: {type: int, default: 3, label: "Notes: waiting at most", description: "New ones are refused while this many wait to be sent."}
   repeat_days: {type: int, default: 45, label: "Notes: days without repeats", description: "How far back a note is compared with earlier ones."}
   thread_gap_hours: {type: int, default: 48, label: "Notes: hours between two on one thread", description: "0 allows them right after each other."}
+  reminders_per_day: {type: int, default: 1, label: "Reminders: per day", description: "About something that waits for you and was forgotten, once each. 0 turns them off."}
+  reminder_days: {type: int, default: 3, label: "Reminders: days something has to lie before", description: "Younger things are only kept an eye on."}
   busy_minutes: {type: int, default: 10, label: "Notes: minutes to wait after your last message", description: "So that no note arrives in the middle of a chat."}
   busy_hold_hours: {type: int, default: 3, label: "Notes: longest wait for a chat to end, in hours", description: "After that the note is sent anyway."}
   ignored_notes: {type: int, default: 5, label: "Notes: unanswered ones until it slows down", description: "After this many in a row without a reaction it sends one a day. 0 turns this off."}

@@ -34,7 +34,7 @@ As with any agent that reads the web and private data, a malicious page could tr
 
 ## What it keeps
 
-Everything it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, notes with your reactions, and a short summary of each run. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
+Everything it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, open points, notes with your reactions, and a short summary of each run. A reaction found in a chat includes up to 200 characters of what you wrote there. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
 
 A note about a mail stays in that file, and when you talk about it, in that chat. If a memory plugin stores your chats, it is there too. Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), in force from February 2027, limit how long such data may be kept, and want it deleted once you disconnect.
 
@@ -48,8 +48,12 @@ Checks without news are free. A run sends its whole context again with every loo
 | Follow-up with research | 0.1 | 350,000 to 750,000 | 46,000 to 103,000 | 7,000 to 12,000 |
 | Idea | 0.1 | 240,000 to 2.3 million | 47,000 to 234,000 | 10,000 to 27,000 |
 | Idea, one run | 0.2 | 455,000 | 86,000 | |
+| Five open points, first day | 0.6 | 449,000 | 53,000 | 17,000 |
+| Five open points, some seen before | 0.6 | 161,000 | 31,000 | 9,000 |
 
 Version 0.2 reads far less per chat search. The top figure for ideas is a run without Hindsight.
+
+The runs with open points happen once a day at most, and only with Hindsight. `look_ahead: false` turns them off.
 
 On top of that:
 

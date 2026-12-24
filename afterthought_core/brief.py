@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-from . import mail, profiles
+from . import mail, points, profiles
 from .hindsight import Hindsight, ask_all
 from .settings import Settings
 from .store import Store
@@ -29,12 +29,17 @@ Look each thing up once: the same page does not change within a run, and lookups
 FOLLOW_UP = RULES + """
 
 This run follows up.
-1. Read finished_chats, due_threads, look_ahead and late_thoughts.
-2. Keep the threads right with afterthought_thread. Open one for something that keeps moving after the chat ended and that you can check or finish later: a promise you made, a decision the user postponed, a pull request or delivery waiting on someone, a date. Set check_at to when looking again makes sense, and due_at if there is a real date. Finished work, general topics and anything an open thread covers get no thread. Close threads that are done, dropped or overtaken.
+1. Read finished_chats, due_threads, open_points and late_thoughts.
+2. Keep the threads right with afterthought_thread. Open one for something that keeps moving after the chat ended and that you can check or finish later: a promise you made, a decision the user postponed, a choice, an answer or an approval you wait for from them, a pull request or delivery waiting on someone, a date. Set check_at to when looking again makes sense, and due_at if there is a real date. Finished work, general topics and anything an open thread covers get no thread. Close threads that are done, dropped or overtaken.
 3. For a due thread, look before you speak: afterthought_github, web_search and web_extract, afterthought_chats, afterthought_memory. Then close it, move check_at, or write a note.
-4. Write a note only when all of this holds: the user does not know it yet, it changes what they would do, and it matters today or tomorrow. Good: a date they are about to miss, an answer to a question that stayed open, a thing they wait for that has arrived, a step you prepared and can finish on their yes. Not worth a note: a summary of what you did together, "X is still open" without news, praise, tips, and anything about this plugin, your memory or your own health.
-5. Check waiting_notes, which are written but not sent yet, against the new chats. Withdraw the ones that are settled or no longer true.
-6. Finish with afterthought_done."""
+4. open_points is what long-term memory believes is still open. It is often behind, so look before you trust it. Then decide on every point and pass the outcome to afterthought_done: thread (an open thread follows it now, an old or a new one), note (you queued one about it in this run), settled (done or overtaken, with the source you opened that shows it), or dropped (not worth following, with the reason). earlier_points shows how similar ones ended: take that over if nothing has changed. The run cannot finish while a point or a due thread is left out.
+5. Write a note only when all of this holds: the user does not know it yet, it changes what they would do, and it matters today or tomorrow. Good: a date they are about to miss, an answer to a question that stayed open, a thing they wait for that has arrived, a step you prepared and can finish on their yes. Not worth a note: a summary of what you did together, "X is still open" without news, praise, tips, and anything about this plugin, your memory or your own health.
+6. Check waiting_notes, which are written but not sent yet, against the new chats. Withdraw the ones that are settled or no longer true.
+7. Learn whether earlier notes helped: recent_notes shows the reaction to each. If it is none and a finished chat has the user acting on the note, saying they knew, or showing that it was wrong, add it to reactions in afterthought_done, with the user's own words from that chat. The same subject coming up is not enough.
+8. Finish with afterthought_done."""
+REMINDER = """
+
+One thing is worth a note without news: something that waits for nobody but the user and has been lying for {days} days or longer. Offer it once, as a reminder with its thread_id: what waits, since when, and the smallest next step, at best one you can take on their yes. Not for things they put off on purpose or that take care of themselves."""
 
 IDEA = RULES + """
 
@@ -55,9 +60,10 @@ agenda holds the next {days} days from the user's calendar and reminders. They w
 
 LOOK_AHEAD = (
     "Today is {today}. What should the user hear about in the next {days} days without having asked? Only open points: "
-    "deadlines, appointments, promises made by the user or the assistant, things waiting on someone, plans with a date. "
+    "deadlines, appointments, promises made by the user or the assistant, things waiting on someone, plans with a date, "
+    "and choices or approvals the user still owes, even without a date. "
     "Leave out everything finished, cancelled or replaced, and how the assistant itself is run. Give the date and the "
-    "origin of each point. At most five points."
+    "origin of each point. At most five points, each as one list entry that starts with a dash. If there are none, answer: none"
 )
 ABOUT_USER = (
     "Today is {today}. What is the user busy with and interested in right now? Name active projects with their current "
@@ -108,9 +114,10 @@ def _thread(cfg: Settings, t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _past(notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _past(cfg: Settings, notes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {"number": n["id"], "kind": n["kind"], "topic": n["topic"], "text": n["text"][:220],
+         "sent": when(cfg, n["sent_at"]) if n["sent_at"] else "not yet",
          "reaction": " ".join(filter(None, (n["verdict"], n["verdict_reason"]))) or "none"}
         for n in notes
     ]
@@ -142,6 +149,7 @@ def begin(
     if cfg.late_thoughts:  # after the long question, which wakes the daemons
         known = set(store.get("thoughts_seen", []))
         late = [t for m in memories for t in m.late_thoughts(known)]
+    asked = store.ask_points([(m.ref, p) for m, text in ahead for p in points.split(redact(text))], points.TRIES, now)
     store.set("lookahead_day", cfg.day(now))
     store.set("thoughts_seen", (store.get("thoughts_seen", []) + [t["number"] for t in late])[-1000:])
     run_id = store.start_run(mode, {c.session_id: c.last_id for c in finished} | mail_marks, now, execution)
@@ -152,7 +160,7 @@ def begin(
         | {f"thought:{t['number']}": redact(t["text"]) for t in late}
         | {m.ref: redact(f"{m.label()}\n{when(cfg, m.at)}") for m in mails}
         | {ref: redact(json.dumps(entries, ensure_ascii=False)) for ref, entries in days.items()}
-        | {m.ref: redact(text) for m, text in ahead},
+        | {ref: "\n".join(p["text"] for p in asked if p["ref"] == ref) for ref in {p["ref"] for p in asked}},
     )
     extra: dict[str, Any] = {}
     if mails:
@@ -165,7 +173,7 @@ def begin(
         extra["agenda"] = json.loads(redact(json.dumps(days, ensure_ascii=False)))
     return {
         "instructions": _task(
-            cfg, home, FOLLOW_UP + (MAIL if cfg.gmail else "") + (AGENDA.format(days=cfg.look_ahead_days) if days else "")
+            cfg, home, FOLLOW_UP + _reminders(cfg) + (MAIL if cfg.gmail else "") + (AGENDA.format(days=cfg.look_ahead_days) if days else "")
         ),
         "now": today,
         "limits": _limits(cfg),
@@ -176,15 +184,24 @@ def begin(
         ],
         "due_threads": [_thread(cfg, t) for t in due],
         "open_threads": [_thread(cfg, t) for t in store.open_threads()][:40],
-        "look_ahead": [_of(m.name) | {"ref": m.ref, "text": redact(text)} for m, text in ahead],
+        "open_points": [_of(profiles.named(p["ref"])) | {"point": p["id"], "ref": p["ref"], "text": p["text"]} for p in asked],
+        "earlier_points": [
+            {"text": p["text"][:200], "outcome": f"{p['outcome']} {p['reason']}".strip(), "date": when(cfg, p["decided"])}
+            | ({"thread_id": p["thread_id"]} if p["thread_id"] else {})
+            for p in store.decided_points(now - 14 * 86400)
+        ] if asked else [],
         "late_thoughts": [
             {"ref": f"thought:{t['number']}", "chat": f"chat:{t['session_id']}", "text": redact(t["text"])} for t in late
         ],
         "waiting_notes": [{"number": n["id"], "text": n["text"]} for n in store.notes(0, ("queued",))],
-        "recent_notes": _past(store.notes(now - 21 * 86400, ("sent",))),
+        "recent_notes": _past(cfg, store.notes(now - 21 * 86400, ("sent",))),
         "muted": store.get("muted", []),
         **extra,
     }
+
+
+def _reminders(cfg: Settings) -> str:
+    return REMINDER.format(days=cfg.reminder_days) if cfg.reminders_per_day and "reminder" in cfg.note_kinds else ""
 
 
 def _long_question(store: Store, memories: list[Hindsight], question: str) -> list[tuple[Hindsight, str]]:
@@ -230,7 +247,7 @@ def _idea(
         "about_the_user": redact("\n\n".join(_headed(ref, text) for ref, text in about.items())) or unknown,
         "busy_with": [redact(t) for t in profiles.recent_titles(cfg, home, now)],
         "open_threads": [t["title"] for t in store.open_threads()][:20],
-        "past_ideas": _past(past),
+        "past_ideas": _past(cfg, past),
         "muted": store.get("muted", []),
     }
 

@@ -6,10 +6,11 @@ import json
 import re
 import time
 from datetime import datetime, timedelta
+from difflib import get_close_matches
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, profiles, settings
+from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, points, profiles, settings
 from .hindsight import Hindsight
 from .store import SEARCHES, VERDICTS, Store
 
@@ -22,6 +23,9 @@ ALLOWED = {
 }
 NEEDED = {"afterthought_begin", "afterthought_thread", "afterthought_note", "afterthought_done"}  # a run cannot do without
 LINK = re.compile(r"https?://\S+")
+SEEN_VERDICTS = ("used", "known", "outdated")  # what a run may conclude. Only the user themselves can say stop
+MIN_WORDS = 8  # characters. A bare "yes" can belong to anything
+REFUSALS = 2  # how often a run is sent back for what it left out
 FROM_OTHERS = ("mail:", "calendar", "google_calendar")  # refs whose text a stranger may have written: a mail, an invitation
 
 
@@ -91,7 +95,8 @@ NOTE = _schema(
     {
         "kind": {"type": "string", "enum": list(gate.KINDS), "description": (
             "heads_up: a date or a change they must know. answer: a question of theirs that stayed open. "
-            "prepared: a step that is ready for their yes. follow_up: news on something running. idea: something new for them."
+            "prepared: a step that is ready for their yes. follow_up: news on something running. reminder: something that waits "
+            "for them and was forgotten, once per thread. idea: something new for them."
         )},
         "text": {**STR, "description": "The message itself, in the user's language. limits names its greatest length."},
         "why_now": {**STR, "description": "Why it is worth an interruption today. Kept for the log, not sent."},
@@ -108,6 +113,28 @@ DONE = _schema(
         "summary": {**STR, "description": "One or two sentences: what you looked at and what came of it."},
         "considered": {"type": "array", "items": STR, "description": "What you thought of raising and why you did or did not."},
         "withdraw": {"type": "array", "items": {"type": "integer"}, "description": "Numbers of waiting notes to drop."},
+        "points": {
+            "type": "array", "description": "One entry for every open point.",
+            "items": {"type": "object", "required": ["point", "outcome"], "properties": {
+                "point": {"type": "integer"},
+                "outcome": {"type": "string", "enum": list(points.OUTCOMES)},
+                "thread_id": {"type": "integer", "description": "For thread: the open thread that follows it."},
+                "note": {"type": "integer", "description": "For note: the number of the note you queued."},
+                "source": {**STR, "description": "For settled: the ref or URL you read in this run that shows it."},
+                "reason": {**STR, "description": "For dropped: why it is not worth following."},
+            }},
+        },
+        "reactions": {
+            "type": "array", "description": "What finished chats show about earlier notes that have no reaction yet.",
+            "items": {"type": "object", "required": ["number", "verdict", "chat", "words"], "properties": {
+                "number": {"type": "integer", "description": "The number of the note."},
+                "verdict": {"type": "string", "enum": list(SEEN_VERDICTS), "description": (
+                    "used: they did it or asked for it. known: they knew already. outdated: it was wrong or no longer true."
+                )},
+                "chat": {**STR, "description": "The ref of the chat, chat:<id>."},
+                "words": {**STR, "description": "What the user wrote there after the note, copied word for word."},
+            }},
+        },
     },
     ["summary"],
 )
@@ -133,6 +160,7 @@ class Tools:
     def __init__(self, ctx: Any):
         self.ctx = ctx
         self.lookups: dict[str, int] = {}
+        self.refused: dict[str, int] = {}
 
     # -- context --------------------------------------------------------------
 
@@ -287,6 +315,8 @@ class Tools:
         run = store.open_run(self.execution())
         if run and _from_others(store.evidence(run["id"])):  # a later run must not find a stranger's link here
             args = {k: LINK.sub("[link]", v) if k in ("title", "detail") else v for k, v in args.items()}
+        if run and args.get("source"):  # models drop a character of a long id now and then
+            args = args | {"source": next(iter(get_close_matches(str(args["source"]), store.evidence(run["id"]), 1, 0.95)), args["source"])}
         thread_id = args.get("thread_id")
         if thread_id is None:
             title = str(args.get("title") or "").strip()
@@ -369,13 +399,38 @@ class Tools:
         run = store.open_run(self.execution())
         if run is None:
             return {"error": "no run is open"}
+        if run["mode"] == "follow_up":
+            left, before = points.missing(store, run, args.get("points") or [], now), self.refused.get(run["execution"], 0)
+            if left and before < REFUSALS:
+                self.refused[run["execution"]] = before + 1
+                return {"error": "not finished yet. Settle these, then call afterthought_done again", "left_out": left}
+            points.let_go(store, run, now)
+        ignored = [wrong for r in args.get("reactions") or [] if (wrong := self._seen_reaction(store, run["id"], r))]
         considered = [str(c) for c in args.get("considered") or []]
         for number in args.get("withdraw") or []:
             store.write(
                 "UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number
             )
         store.finish_run(run["id"], str(args.get("summary") or ""), considered, now)
-        return {"finished": True}
+        return {"finished": True} | ({"reactions_not_recorded": ignored} if ignored else {})
+
+    def _seen_reaction(self, store: Store, run_id: int, seen: Any) -> str:
+        """Record what a chat shows about a note, or say why not: the user has to have written it there, after the note."""
+        seen = seen if isinstance(seen, dict) else {}
+        number, ref, words = seen.get("number"), str(seen.get("chat") or "").strip(), _flat(str(seen.get("words") or ""))
+        note = store.one("SELECT * FROM notes WHERE id=? AND state='sent'", number)
+        if note is None or note["verdict"]:
+            return f"#{number}: there is no sent note without a reaction by that number"
+        if seen.get("verdict") not in SEEN_VERDICTS:
+            return f"#{number}: verdict must be one of {', '.join(SEEN_VERDICTS)}"
+        if not ref.startswith("chat:") or ref not in store.evidence(run_id) or profiles.named(ref):
+            return f"#{number}: name a chat of the user that you read in this run"
+        chat = profiles.read(settings.load(), settings.hermes_home(), ref.removeprefix("chat:"))
+        said = [_flat(self.redact(text)) for role, at, text in chat.lines if role == "user" and at > note["sent_at"]] if chat else []
+        if len(words) < MIN_WORDS or not any(words in text for text in said):
+            return f"#{number}: the user did not write these words in that chat after the note"
+        store.record_verdict(number, seen["verdict"], f"seen in {ref}: {str(seen['words']).strip()[:200]}")
+        return ""
 
     # -- chat tool --------------------------------------------------------------
 
@@ -470,6 +525,10 @@ class Tools:
         self.ctx.register_hook("pre_tool_call", self.guard)
         self.ctx.register_hook("post_tool_call", self.observe)
         self.ctx.register_hook("transform_llm_output", self.silence)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.lower().split()).strip(" .,!?\"'„“”…")
 
 
 def _from_others(refs: set[str]) -> bool:

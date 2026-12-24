@@ -29,7 +29,7 @@ def data_dir(home: Path | None = None) -> Path:
     return path
 
 
-KINDS = ("heads_up", "answer", "prepared", "follow_up", "idea")  # also the order in which they are sent
+KINDS = ("heads_up", "answer", "prepared", "follow_up", "reminder", "idea")  # also the order in which they are sent
 CATEGORIES = ("promotions", "social", "forums", "updates")  # Gmail's own sorting
 # What a level sets. A value the user set themselves always wins.
 LEVELS: dict[str, dict[str, Any]] = {
@@ -80,6 +80,8 @@ class Settings:
     waiting_notes: int = _number(3, 1, 20)
     repeat_days: int = _number(45, 1, 365)
     thread_gap_hours: int = _number(48, 0, 720)
+    reminders_per_day: int = _number(1, 0, 10)
+    reminder_days: int = _number(3, 0, 60)
     busy_minutes: int = _number(10, 0, 240)
     busy_hold_hours: int = _number(3, 0, 48)
     ignored_notes: int = _number(5, 0, 50)

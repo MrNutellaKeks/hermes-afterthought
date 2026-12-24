@@ -30,6 +30,7 @@ For everything else, a few settings go a long way:
 |---|---|
 | fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
+| no reminders about things I left lying | `reminders_per_day: 0` |
 | to sleep in on Saturday and Sunday | `weekend_quiet_end: "10:00"` |
 | lower cost | `idea_hour: -1` first, then a lower `runs_per_day` |
 | more ideas | `ideas_per_day: 2` or more |
@@ -51,12 +52,14 @@ The defaults in these tables are the ones of `normal`.
 | `quiet_end` | 08:00 | | until here. The same time twice turns quiet hours off |
 | `weekend_quiet_start` | empty | | the same for the nights before Saturday and Sunday. Empty uses `quiet_start` |
 | `weekend_quiet_end` | empty | | the same for Saturday and Sunday morning. Empty uses `quiet_end` |
-| `note_kinds` | heads_up, answer, prepared, follow_up, idea | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
+| `note_kinds` | heads_up, answer, prepared, follow_up, reminder, idea | | the kinds you want, [explained here](how-it-works.md#kinds-of-notes) |
 | `note_length` | 700 | 100 to 3000 | characters |
 | `note_expires_hours` | 36 | 1 to 336 | a note that could not be sent by then is dropped. A run can set an earlier time |
 | `waiting_notes` | 3 | 1 to 20 | while this many wait to be sent, new ones are refused |
 | `repeat_days` | 45 | 1 to 365 | how far back a note is compared with earlier ones |
 | `thread_gap_hours` | 48 | 0 to 720 | shortest time between two notes on the same thread |
+| `reminders_per_day` | 1 | 0 to 10 | about something that waits for you and was forgotten, once each. 0 turns them off |
+| `reminder_days` | 3 | 0 to 60 | how long it has to lie before it is worth a reminder |
 | `busy_minutes` | 10 | 0 to 240 | how long a note waits after your last message |
 | `busy_hold_hours` | 3 | 0 to 48 | how long it waits at most while you keep chatting |
 | `ignored_notes` | 5 | 0 to 50 | after this many in a row without a reaction, one note a day. 0 turns this off |

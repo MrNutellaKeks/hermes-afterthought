@@ -6,7 +6,7 @@
 |---|---|---|
 | Reads finished chats, keeps threads, follows up | yes | yes |
 | One idea a day | starts from what Hindsight knows about you: projects, devices, wishes, habits | starts from your chat titles and searches your old chats |
-| Question about the next days, once a day | yes | no |
+| Asks once a day what is coming up and [still open](how-it-works.md#open-points), and answers every point | yes | no. Threads and reminders come from the chats it reads |
 | Mail and calendar | yes | yes |
 | Picks up late [Thoughts](https://hindsight.ai/oss/blog/2026/12/22/thoughts) | yes, server 1.4 or newer | no |
 | Looks things up during a run | long-term memory and old chats | old chats |

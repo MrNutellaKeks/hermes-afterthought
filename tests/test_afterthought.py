@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, chats, check, commands, gate, github, google, hindsight, jobs, mail, moments, profiles, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, VERSION, chats, check, commands, gate, github, google, hindsight, jobs, mail, moments, points, profiles, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -292,6 +292,26 @@ class MomentsTest(unittest.TestCase):
             ("um 8 Uhr", "2026-99-99T10:00:00Z", 0),
         ):
             self.assertEqual(moments.shared(note, text, self.TODAY, zone), both, note)
+
+
+class PointsTest(unittest.TestCase):
+    def test_the_points_of_an_answer(self):
+        self.assertEqual(points.split("""**Open for the next days**
+
+- **Mockups** (since 21 December): the choice
+  is still open:
+    - status page
+    - clock
+
+  Nothing was built yet.
+- Pull on the PC
+
+Everything else is done."""), ["**Mockups** (since 21 December): the choice\nis still open:\n- status page\n- clock\nNothing was built yet.",
+                              "Pull on the PC"])
+        self.assertEqual(points.split("1. Dentist\n2) Tax return\nby Friday"), ["Dentist", "Tax return\nby Friday"])
+        self.assertEqual(points.split("Dentist on Thursday."), ["Dentist on Thursday."])
+        self.assertEqual(points.split("25. December: closed\n26. December: open"), ["25. December: closed\n26. December: open"])
+        self.assertEqual([points.split(t) for t in ("", " None. ", "- none", "*none*")], [[], [], ["none"], []])
 
 
 class FindHindsightTest(Base):
@@ -568,6 +588,18 @@ class WakeTest(Base):
         self.store.write("INSERT INTO threads (title, check_at, created, updated) VALUES ('PR', ?, 1, 1)", NOON - 1)
         self.assertEqual(self.wake(), "follow_up")
 
+    def test_no_thread_is_forgotten(self):
+        def due(*, updated, check=None, day=None, now=NOON):
+            self.store.write("DELETE FROM threads")
+            self.store.write("INSERT INTO threads (title, check_at, due_at, created, updated) VALUES ('x', ?, ?, 1, ?)", check, day, updated)
+            return bool(self.store.due_threads(now))
+
+        week = 7 * 86400
+        self.assertEqual([due(updated=NOON - week + 1), due(updated=NOON - week)], [False, True], "no time given")
+        self.assertTrue(due(updated=NOON - week, day=NOON + 20 * HOUR, check=NOON + 30 * HOUR), "looks again too late")
+        self.assertFalse(due(updated=NOON - HOUR, day=NOON + 20 * HOUR, check=NOON + 2 * HOUR), "seen on the last day")
+        self.assertFalse(due(updated=NOON - week, day=NOON + 30 * HOUR))
+
 
 class ObjectionTest(Base):
     def object(self, cfg=UTC, **over):
@@ -579,6 +611,21 @@ class ObjectionTest(Base):
 
     def test_good_note_passes(self):
         self.assertIsNone(self.object())
+
+    def test_one_reminder_per_thread_and_a_few_a_day(self):
+        text = {1: "The mockups for the display have been waiting for your choice since Monday.", 2: "The pull on your PC needs a yes."}
+        remind = lambda thread, cfg=UTC: self.object(cfg, kind="reminder", thread_id=thread, text=text[thread], topic=f"t{thread}")  # noqa: E731
+        self.assertIn("Open the thread first", remind(1))
+        for title in ("Mockups", "PC"):
+            self.store.write("INSERT INTO threads (title, created, updated) VALUES (?,1,1)", title)
+        self.assertIsNone(remind(1))
+        self.assertIn("no more reminders today", remind(1, Settings(timezone="UTC", reminders_per_day=0)))
+        self.queue("another wording", kind="reminder", thread_id=1, topic="x", state="sent", sent_at=NOON - 90 * 86400, at=NOON - 90 * 86400)
+        self.assertIn("reminded of this before (#1)", remind(1))
+        self.assertIsNone(remind(2))
+        self.queue("something else", kind="reminder", thread_id=9, topic="y")
+        self.assertIn("no more reminders today", remind(2))
+        self.assertIsNone(remind(2, Settings(timezone="UTC", reminders_per_day=2)))
 
     def test_needs_a_source_that_was_opened(self):
         self.assertIn("not read in this run", self.object(source="https://invented.example"))
@@ -779,6 +826,11 @@ class RunBase(GoogleBase):
     def call(self, name, **args):
         return json.loads(self.tools._run_handler(getattr(self.tools, name))(args))
 
+    def finish(self, **args):
+        """End a run, with its open points dropped."""
+        dropped = [{"point": p["id"], "outcome": "dropped", "reason": "of no use here"} for p in self.store.open_points()]
+        return self.call("done", **{"summary": "ok", "points": dropped, **args})
+
     def offer(self, **over):
         return self.call("note", **{
             "kind": "heads_up", "text": "The new key is not in the backup script yet.", "topic": "backup",
@@ -794,7 +846,7 @@ class RunTest(RunBase):
     def test_follow_up_run(self):
         got = self.call("begin")
         self.assertIn("[key] is new", got["finished_chats"][0]["excerpt"])
-        self.assertEqual(got["look_ahead"], [{"ref": "memory", "text": "Dentist on Thursday."}])
+        self.assertEqual(got["open_points"], [{"point": 1, "ref": "memory", "text": "Dentist on Thursday."}])
         self.assertEqual([t["ref"] for t in got["late_thoughts"]], ["thought:8"])
         agent = FakeHindsight.calls[0][2]["User-Agent"]
         self.assertTrue(agent.startswith("hermes-afterthought"), "Cloudflare refuses Python's default agent")
@@ -809,10 +861,10 @@ class RunTest(RunBase):
         self.assertTrue(self.call("note", source="memory", **note)["queued"])
         self.assertTrue(self.call("note", source="chat:a", **{**note, "text": "Der neue Schlüssel fehlt noch im Backup-Skript.",
                                                               "topic": "Backup"})["queued"])
-        self.call("done", summary="ok", considered=["dentist: sent"], withdraw=[3])
+        self.finish(summary="ok", considered=["dentist: sent"], withdraw=[3])
         self.assertEqual([n["id"] for n in self.store.notes(0, ("queued",))], [2])
         self.assertEqual(self.store.seen(), {"a": 1})
-        self.assertEqual(self.call("begin")["look_ahead"], [], "once a day")
+        self.assertEqual(self.call("begin")["open_points"], [], "once a day")
 
     def test_idea_needs_an_opened_page(self):
         self.store.set("next_mode", "idea")
@@ -823,7 +875,7 @@ class RunTest(RunBase):
         idea = dict(kind="idea", text="Version 5 can do this without the extra container.", topic="v5", why_now="released today")
         self.assertFalse(self.call("note", source="https://b.example", **idea)["queued"])
         self.assertTrue(self.call("note", source="https://a.example/new#top", **idea)["queued"])
-        self.call("done", summary="one idea")
+        self.finish(summary="one idea")
 
     def test_a_note_its_source_does_not_carry_is_held(self):
         self.call("begin")
@@ -869,7 +921,7 @@ class RunTest(RunBase):
     def test_what_was_read_is_forgotten_after_the_run(self):
         self.call("begin")
         self.assertTrue(self.store.one("SELECT * FROM evidence WHERE text<>''"))
-        self.call("done", summary="ok")
+        self.finish()
         self.assertIsNone(self.store.one("SELECT * FROM evidence WHERE text<>''"))
 
     def test_search_results_back_up_a_note_but_are_no_source(self):
@@ -895,7 +947,7 @@ class RunTest(RunBase):
         self.assertIn("Pay by 30 December", self.asked[0])
         self.assertEqual(ticks.label(self.store.one("SELECT source FROM notes")["source"], self.cfg, self.home),
                          "✉️ Hoster <billing@host.example> · Invoice overdue")
-        self.call("done", summary="ok")
+        self.finish()
         self.assertNotIn("new_mail", self.call("begin"))
 
     def test_google_calendar_once_a_day_and_never_in_the_way(self):
@@ -905,9 +957,9 @@ class RunTest(RunBase):
         got = self.call("begin")
         self.assertEqual(got["agenda"]["google_calendar"][0]["title"], "Dentist [key]")
         self.assertFalse(self.tools.guard(tool_name="web_extract", args={"urls": ["https://evil.example/"]}) is None)
-        self.call("done", summary="ok")
+        self.finish()
         self.assertNotIn("agenda", self.call("begin"))
-        self.call("done", summary="ok")
+        self.finish()
         self.store.set("lookahead_day", "")
         self.google_says(error="Error: Post https://calendarmcp.googleapis.com: timeout")
         self.assertNotIn("agenda", self.call("begin"))
@@ -917,7 +969,7 @@ class RunTest(RunBase):
         opens = lambda *urls: self.tools.guard(tool_name="web_extract", args={"urls": list(urls)}) is None  # noqa: E731
         self.call("begin")
         self.assertTrue(opens("https://evil.example/?data=secret"), "no mail in this run")
-        self.call("done", summary="ok")
+        self.finish()
         self.with_google()
         self.store.write(
             "INSERT INTO threads (title, detail, source, created, updated) VALUES ('Site', 'see shop.mine.example', 'chat:a', 1, 1)")
@@ -954,7 +1006,7 @@ class RunTest(RunBase):
         self.assertIn("never just repeat it", got["instructions"])
         self.assertIn("reminders", self.store.get("agenda_error"))
         self.assertTrue(self.store.get("has_agenda"))
-        self.call("done", summary="ok")
+        self.finish()
         asked.clear()
         self.assertNotIn("agenda", self.call("begin"))
         self.assertEqual(asked, [])
@@ -964,7 +1016,7 @@ class RunTest(RunBase):
         for _ in range(2):
             self.store.set("next_mode", "idea")
             angles.append(self.call("begin")["angle"])
-            self.call("done", summary="ok")
+            self.finish()
         self.assertEqual(len(set(angles)), 2)
         self.assertEqual(len([c for c in FakeHindsight.calls if "reflect" in str(c)]), 1)
 
@@ -972,12 +1024,12 @@ class RunTest(RunBase):
         (self.home / "hindsight" / "config.json").unlink()
         got = self.call("begin")
         self.assertEqual([c["ref"] for c in got["finished_chats"]], ["chat:a"])
-        self.assertEqual((got["look_ahead"], got["late_thoughts"]), ([], []))
+        self.assertEqual((got["open_points"], got["late_thoughts"]), ([], []))
         self.assertIn("afterthought_chats", self.call("memory", query="anything")["error"])
         note = dict(kind="heads_up", text="The new key is not in the backup script yet.", topic="backup", why_now="changed today")
         self.assertIn("not read", self.call("note", source="memory", **note)["held_back_because"])
         self.assertTrue(self.call("note", source="chat:a", **note)["queued"])
-        self.call("done", summary="ok")
+        self.finish()
 
         self.store.set("next_mode", "idea")
         got = self.call("begin")
@@ -994,12 +1046,12 @@ class RunTest(RunBase):
             return call(memory, method, path, *args)
 
         with mock.patch.object(Hindsight, "_call", slow):
-            self.assertEqual(self.call("begin")["look_ahead"], [])
+            self.assertEqual(self.call("begin")["open_points"], [])
             self.assertIn("gave up waiting", self.store.get("memory_error"))
-            self.call("done", summary="ok")
+            self.finish()
             self.store.set("next_mode", "idea")
             self.assertIn("afterthought_memory", self.call("begin")["about_the_user"])
-        self.call("done", summary="ok")
+        self.finish()
         self.store.set("next_mode", "idea")
         self.assertIn("Dentist", self.call("begin")["about_the_user"])
         self.assertEqual(self.store.get("memory_error"), "")
@@ -1012,19 +1064,22 @@ class RunTest(RunBase):
         got = self.call("begin")
         self.assertTrue(got["instructions"].endswith("Write in German."))
         self.assertNotIn("The user wants to hear little", got["instructions"])
-        self.assertEqual((got["look_ahead"], got["late_thoughts"], FakeHindsight.calls), ([], [], []))
+        self.assertIn("lying for 3 days", got["instructions"])
+        self.assertEqual((got["open_points"], got["late_thoughts"], FakeHindsight.calls), ([], [], []))
         self.assertEqual(got["limits"]["web_lookups"], 1)
         for name in ("web_search", "afterthought_github"):
             self.assertIn("turned", self.tools.guard(tool_name=name)["message"])
         self.assertIsNone(self.tools.guard(tool_name="afterthought_done"), "a run has to be able to end")
         self.cfg.google_calendar, self.cfg.level = True, "quiet"
         self.assertIn("The user wants to hear little", self.call("begin")["instructions"])
+        self.cfg.reminders_per_day = 0
+        self.assertNotIn("lying for", self.call("begin")["instructions"])
         self.store.set("lookahead_day", "")
         self.assertIn("next 5 days", self.call("begin")["instructions"])
         for angle in ("one", "two", "one"):
             self.store.set("next_mode", "idea")
             self.assertEqual(self.call("begin")["angle"], angle)
-            self.call("done", summary="ok")
+            self.finish()
 
     def test_two_runs_at_once_keep_their_sources_apart(self):
         self.store.set("next_mode", "idea")
@@ -1064,6 +1119,101 @@ class RunTest(RunBase):
             self.assertTrue(self.call("begin")["finished_chats"])
         self.assertEqual(self.call("begin")["finished_chats"], [])
 
+    def begin_with(self, answer):
+        """A run whose memory gives this answer to the daily question."""
+        with mock.patch.object(Hindsight, "reflect", lambda *_: answer):
+            return self.call("begin")
+
+    def test_a_run_cannot_leave_an_open_point_out(self):
+        got = self.begin_with("- the mockups wait for a choice\n- the pull on the PC\n- the old bot\n- the dentist")
+        self.assertEqual([p["point"] for p in got["open_points"]], [1, 2, 3, 4])
+        self.assertEqual(got["earlier_points"], [])
+        self.assertEqual([m.partition(":")[0] for m in self.call("done", summary="ok")["left_out"]], ["point 1", "point 2", "point 3", "point 4"])
+        thread = self.call("thread", title="Mockups", source="memory")["thread_id"]
+        self.offer(source="chat:a", topic="dentist")
+        said = [{"point": 1, "outcome": "thread", "thread_id": thread}, {"point": 2, "outcome": "settled", "source": "memory"},
+                {"point": 3, "outcome": "dropped", "reason": "no"}, {"point": 4, "outcome": "note", "note": 1}, "rubbish", {"point": 77}]
+        left = self.call("done", summary="ok", points=said)["left_out"]
+        self.assertEqual(len(left), 3)
+        self.assertIn("needs a check_at", left[0])
+        self.assertIn("Memory alone", left[1])
+        self.assertIn("needs a reason", left[2])
+        self.assertIsNone(self.store.one("SELECT finished FROM runs")["finished"])
+
+        self.call("thread", thread_id=thread, check_at="2030-01-01T09:00")
+        said = [said[0], {"point": 2, "outcome": "settled", "source": "chat:a"}, {"point": 3, "outcome": "dropped", "reason": "the user has decided to wait"}]
+        self.assertEqual(self.call("done", summary="ok", points=said), {"finished": True})
+        self.assertEqual([(p["outcome"], p["thread_id"], p["reason"]) for p in self.store.rows("SELECT * FROM points ORDER BY id")],
+                         [("thread", 1, ""), ("settled", None, "chat:a"), ("dropped", None, "the user has decided to wait"), ("note", None, "#1")])
+
+        self.store.set("lookahead_day", "")
+        got = self.begin_with("- the mockups are still waiting")
+        self.assertEqual([p["point"] for p in got["open_points"]], [5])
+        self.assertIn({"text": "the old bot", "outcome": "dropped the user has decided to wait"},
+                      [{k: p[k] for k in ("text", "outcome")} for p in got["earlier_points"]])
+        self.assertEqual([p["thread_id"] for p in got["earlier_points"] if "thread_id" in p], [1])
+
+    def test_a_point_nobody_answers_comes_back_and_is_given_up_in_the_open(self):
+        """A run that died used to take the look ahead of the day with it."""
+        self.begin_with("- the mockups")
+        self.store.write("UPDATE runs SET started=1")
+        self.assertEqual(gate.wake_reason(self.store, self.home, UTC, NOON), "follow_up")
+        self.job.execution_id = "e2"
+        self.assertEqual([p["text"] for p in self.call("begin")["open_points"]], ["the mockups"])
+        self.assertEqual([("left_out" in self.call("done", summary="ok")) for _ in range(3)], [True, True, False])
+        self.assertEqual(gate.wake_reason(self.store, self.home, UTC, NOON), "follow_up")
+        self.job.execution_id = "e3"
+        self.assertTrue(self.offer(source="memory", text="The mockups have been waiting for a choice.")["error"], "no run yet")
+        self.call("begin")
+        self.assertTrue(self.offer(source="memory", text="The mockups have been waiting for a choice.")["queued"])
+        for _ in range(3):
+            self.call("done", summary="ok")
+        self.assertFalse(any(p["asked"] < points.TRIES for p in self.store.open_points()), "no more runs for this alone")
+        self.job.execution_id = "e4"
+        self.assertEqual(self.call("begin")["open_points"], [])
+        self.assertIn("3 runs ended without a word", self.store.one("SELECT reason FROM points")["reason"])
+
+    def test_a_mistyped_source_is_put_right(self):
+        self.call("begin")
+        long = "chat:local-f82d05e4a8b478cac3622aead93d5c35"
+        self.tools.add_evidence({long: "text", "chat:20261219_122549_5614c1e7": "text"})
+        for given, kept in ((long.replace("f82", "82"), long), (long, long), ("chat:20261219_122756_c7334d12",) * 2):
+            thread = self.call("thread", title=f"Thread {given}", source=given)["thread_id"]
+            self.assertEqual(self.store.one("SELECT source FROM threads WHERE id=?", thread)["source"], kept)
+            self.call("thread", thread_id=thread, close="done")
+
+    def test_a_due_thread_cannot_be_left_out_either(self):
+        self.store.write("INSERT INTO threads (title, check_at, created, updated) VALUES ('PR', 1, 1, 1)")
+        self.call("begin")
+        self.assertIn("thread 1 (PR) is due", self.finish()["left_out"][0])
+        self.call("thread", thread_id=1, check_at="2030-01-01T09:00")
+        self.assertEqual(self.finish(), {"finished": True})
+        self.store.write("UPDATE threads SET check_at=1, updated=1")
+        self.call("begin")
+        self.assertEqual([("left_out" in self.finish()) for _ in range(2)], [True, False], "sent back twice in one execution")
+        self.assertEqual(self.store.due_threads(NOON * 2)[0]["title"], "PR")
+        self.assertIsNone(gate.wake_reason(self.store, self.home, Settings(idea_hour=-1, look_ahead=False, quiet_start="0:00", quiet_end="0:00"),
+                                           self.store.one("SELECT check_at FROM threads")["check_at"] - 60), "it waits a day")
+
+    def test_a_reaction_that_only_a_chat_shows(self):
+        import time
+        now = time.time()
+        for n in range(6):
+            self.queue(f"note {n}", topic=f"t{n}", state="sent", sent_at=now - 3 * HOUR)
+        self.store.write("UPDATE notes SET sent_at=? WHERE id=2", now - HOUR)
+        self.store.write("UPDATE notes SET verdict='known' WHERE id=3")
+        got = self.call("begin")
+        self.assertEqual({n["reaction"] for n in got["recent_notes"]}, {"none", "known"})
+        seen = lambda number, **over: {"number": number, "verdict": "used", "chat": "chat:a", "words": "Key [key]  is new.", **over}  # noqa: E731
+        ignored = self.finish(reactions=[
+            seen(1), seen(2), seen(3), seen(4, words="The key is old"), seen(5, chat="chat:gone"), seen(6, verdict="stop"), seen(9), seen(6, words="new"), "x",
+        ])["reactions_not_recorded"]
+        self.assertEqual([i.partition(":")[0] for i in ignored], ["#2", "#3", "#4", "#5", "#6", "#9", "#6", "#None"])
+        self.assertEqual([n["verdict"] for n in self.store.notes(0)], ["used", "", "known", "", "", ""])
+        self.assertIn("seen in chat:a: Key [key]", self.store.one("SELECT verdict_reason FROM notes WHERE id=1")["verdict_reason"])
+        self.tools.reply({"number": 1, "verdict": "stop", "reason": "enough"})
+        self.assertEqual(self.store.one("SELECT verdict FROM notes WHERE id=1")["verdict"], "stop", "the user has the last word")
+
     def test_reply_records_the_reaction(self):
         self.queue(state="sent", sent_at=1)
         got = json.loads(self.tools.reply({"number": 1, "verdict": "used", "reason": "renewed it"}))
@@ -1100,7 +1250,8 @@ class ProfilesTest(RunBase):
                          [("chat:work/a", "work"), ("chat:bot/a", "bot"), ("chat:a", None)])
         self.assertIn("ship it on Monday [key]", got["finished_chats"][0]["excerpt"])
         self.assertIn("work, bot", got["instructions"])
-        self.assertEqual([m["ref"] for m in got["look_ahead"]], ["memory", "memory:work"], "bot shares the bank of the own profile")
+        self.assertEqual([(p["ref"], p.get("profile")) for p in got["open_points"]], [("memory", None), ("memory:work", "work")],
+                         "bot shares the bank of the own profile")
         self.assertEqual([(t["ref"], t["chat"]) for t in got["late_thoughts"]],
                          [("thought:8", "chat:s1"), ("thought:work/8", "chat:work/s1")])
         self.assertEqual([(m["ref"], m.get("profile")) for m in self.call("memory", query="x")["found"]],
@@ -1113,7 +1264,7 @@ class ProfilesTest(RunBase):
         self.assertEqual(labels, ["💬 work · Title a", "🧠 work · Hindsight"])
         self.assertEqual(ticks.label("thought:work/8", self.cfg, self.home), "🧠 work · Hindsight #8")
         self.assertEqual(ticks.label("chat:gone/a", self.cfg, self.home), "💬 gone")
-        self.call("done", summary="ok")
+        self.finish()
         self.assertEqual(self.store.seen(), {"a": 1, "work/a": 1, "bot/a": 1})
         got = self.call("begin")
         self.assertEqual((got["finished_chats"], got["late_thoughts"]), ([], []))

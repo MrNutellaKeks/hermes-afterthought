@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import moments, profiles
+from . import moments, points, profiles
 from .settings import KINDS, Settings
 from .store import Store
 
@@ -44,6 +44,8 @@ def wake_reason(store: Store, home: Path, cfg: Settings, now: float) -> str | No
     if len(today) >= cfg.runs_per_day:
         return None
     if store.due_threads(now):
+        return "follow_up"
+    if any(p["asked"] < points.TRIES for p in store.open_points()):  # a run died, or ended before it had answered them
         return "follow_up"
     if _can_look_ahead(store, cfg) and store.get("lookahead_day") != cfg.day(now):
         return "follow_up"
@@ -116,6 +118,8 @@ def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now
         )
     if slip := moments.wrong_weekday(draft.text, cfg.local(now).date()):
         return f"{slip}. Look up which of the two is right"
+    if draft.kind == "reminder" and (reason := _no_reminder(store, cfg, draft, now)):
+        return reason
     muted = store.get("muted", [])
     haystack = f"{draft.topic} {draft.text}".lower()
     if hit := next((m for m in muted if m.lower() in haystack), None):
@@ -135,6 +139,18 @@ def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now
         if draft.thread_id and note["thread_id"] == draft.thread_id and now - note["created"] < cfg.thread_gap_hours * 3600:
             return f"this thread was already mentioned in note #{note['id']} less than {cfg.thread_gap_hours} hours ago"
     return None
+
+
+def _no_reminder(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
+    """A reminder has no news, so there is one per thread, and few in a day."""
+    if store.one("SELECT id FROM threads WHERE id=? AND state='open'", draft.thread_id) is None:
+        return "a reminder needs the thread_id of an open thread, so that it happens only once. Open the thread first"
+    earlier = [n for n in store.notes(0) if n["kind"] == "reminder"]
+    if again := next((n for n in earlier if n["thread_id"] == draft.thread_id), None):
+        return f"the user was reminded of this before (#{again['id']}), and once is enough. Only news is worth another note"
+    if len([n for n in earlier if cfg.day(n["created"]) == cfg.day(now)]) >= cfg.reminders_per_day:
+        return "no more reminders today. Set check_at of the thread to tomorrow, so that a later run can offer it"
+    return ""
 
 
 # -- when to say it ---------------------------------------------------------

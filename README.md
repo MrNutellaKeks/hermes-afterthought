@@ -22,7 +22,7 @@ Nobody had asked. It had read the chat about the migration, opened the health pa
 
 **Has one idea a day.** It takes something you own, build or once wished for, researches it, and suggests one concrete step. Every idea starts from another angle.
 
-**Looks ahead.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up in the next three days.
+**Lets nothing drop.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up and what is still open. Every point gets an answer: it is followed, or looked up and found done, or dropped with a reason you can read. Something that has been waiting for you alone for days gets one reminder, never a second.
 
 **Checks itself.** Code makes sure that weekdays fit their dates. Then a second model call compares the note with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
 
@@ -52,12 +52,12 @@ Nothing runs before setup. Setup creates two cron jobs, `afterthought-think` and
 
 ## Use
 
-Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction. Topics you turn down stay away.
+Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction. If you do not answer but act on it in another chat, it notices that too. Topics you turn down stay away.
 
 | Command | |
 |---|---|
 | `/afterthought` | what it is doing, and whether Hindsight answers |
-| `/afterthought why` | the last runs: what it considered, what it held back and why |
+| `/afterthought why` | the last runs: what it considered, what became of open points, what it held back and why |
 | `/afterthought threads` | what it keeps an eye on |
 | `/afterthought now`, `now idea` | run right away |
 | `/afterthought google` | how to connect Gmail and Google Calendar, and whether they answer |

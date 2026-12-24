@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS runs (
   summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS evidence (
   run_id INTEGER NOT NULL, ref TEXT NOT NULL, text TEXT NOT NULL DEFAULT '', PRIMARY KEY (run_id, ref));
+CREATE TABLE IF NOT EXISTS points (
+  id INTEGER PRIMARY KEY, ref TEXT NOT NULL, text TEXT NOT NULL, asked INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT NOT NULL DEFAULT '', thread_id INTEGER, reason TEXT NOT NULL DEFAULT '', run_id INTEGER,
+  created REAL NOT NULL, decided REAL);
 CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
@@ -131,9 +135,32 @@ class Store:
         return self.rows("SELECT * FROM threads WHERE state='open' ORDER BY COALESCE(check_at, due_at, updated)")
 
     def due_threads(self, now: float) -> list[dict[str, Any]]:
+        """Threads to look at now. One without a time to check comes up after a week, one with a due date also the day before."""
         return self.rows(
-            "SELECT * FROM threads WHERE state='open' AND check_at IS NOT NULL AND check_at<=? ORDER BY check_at", now
+            """SELECT * FROM threads WHERE state='open' AND (COALESCE(check_at, due_at, updated+604800)<=?
+               OR (due_at-86400<=? AND updated<due_at-86400)) ORDER BY COALESCE(check_at, due_at, updated)""",
+            now, now,
         )
+
+    # -- open points, see points.py -------------------------------------------
+
+    def open_points(self) -> list[dict[str, Any]]:
+        return self.rows("SELECT * FROM points WHERE outcome='' ORDER BY id")
+
+    def ask_points(self, new: list[tuple[str, str]], tries: int, now: float) -> list[dict[str, Any]]:
+        """Add today's points, give up on those that enough runs have ignored, and return all a run has to answer."""
+        self.write(
+            "UPDATE points SET outcome='dropped', reason=?, decided=? WHERE outcome='' AND asked>=?",
+            f"{tries} runs ended without a word about it", now, tries,
+        )
+        for ref, text in new:
+            if not self.one("SELECT id FROM points WHERE outcome='' AND ref=? AND text=?", ref, text):
+                self.write("INSERT INTO points (ref, text, created) VALUES (?,?,?)", ref, text, now)
+        self.write("UPDATE points SET asked=asked+1 WHERE outcome=''")
+        return self.open_points()
+
+    def decided_points(self, since: float, limit: int = 15) -> list[dict[str, Any]]:
+        return self.rows("SELECT * FROM points WHERE outcome<>'' AND decided>=? ORDER BY decided DESC, id LIMIT ?", since, limit)
 
     # -- notes --------------------------------------------------------------
 

@@ -34,7 +34,7 @@ All numbers on this page are defaults. Each of them is a [setting](settings.md),
 
 It runs at :07 and :37 and costs nothing. It wakes the model for one of these reasons, in this order:
 
-1. a thread is due
+1. a thread is due, or an earlier run ended before it had answered every [open point](#open-points)
 2. it is the first check of the day, and Hindsight or a calendar is connected (the look ahead)
 3. new mail has arrived that is not a newsletter, and the last look was at least three hours ago
 4. a chat with new messages from you has been quiet for 20 minutes
@@ -53,11 +53,28 @@ It gets everything new at once, whatever woke it:
 - the new part of up to six finished chats, from [other profiles](profiles.md) too if you add them. On the very first run that goes back seven days
 - the threads that are due, and a list of the open ones
 - new mail, by sender and subject
-- on the first run of a day, the next three days: Hindsight's answer and your calendars
+- on the first run of a day, the next three days: your calendars, and the [open points](#open-points) Hindsight names
 - Thoughts from Hindsight that came too late for their chat
 - the notes of the last three weeks with your reactions, and the ones still waiting to be sent
 
 Then it looks things up, puts its threads in order, takes back waiting notes that are no longer true, and may offer a note.
+
+#### Open points
+
+Once a day Hindsight is asked what is coming up and what is still open: dates, promises, things waiting on someone, choices you still owe. Each point of the answer gets a number, and the run cannot finish before it has given every one an outcome:
+
+| Outcome | What code checks |
+|---|---|
+| followed by a thread | the thread is open and has a time to look again |
+| a note | the note was queued in this run |
+| settled | the run opened a chat, page or issue that shows it. Memory alone does not count, it is often behind |
+| dropped | there is a reason |
+
+`/afterthought why` lists them all. A due thread cannot be passed over either: it is closed or gets a new time.
+
+A run that leaves something out is sent back twice. What is still unanswered then goes to the next run, and so do the points of a run that died. After three runs a point is given up, and `/afterthought why` says so. Later runs see how similar points ended, so the same one does not cost the same work every day.
+
+A thread without a time to look again comes up after a week. One with a due date also comes up the day before.
 
 ### An idea run
 
@@ -93,6 +110,7 @@ The model only offers a note. Plain code refuses it when
 - it repeats a note from the last 45 days
 - you muted the topic, or answered `stop` to it
 - three notes are already waiting
+- it is a second reminder on the same thread, or more than one reminder that day
 - it names a weekday that does not belong to its date, like "Friday, 26 December 2026", which is a Saturday
 
 That proves a source was read, not that the note got it right. On its second day it presented a tool as new that had been out for months. So a note that passes goes to a second, small model call. It sees only the note, the source and a few passages of what else was read, and answers three questions: what does the note present as new, which date do the texts give for that, and which statement do they not support?
@@ -113,6 +131,7 @@ They are sent in this order when several wait:
 | `answer` | a question of yours that stayed open |
 | `prepared` | a step that is ready for your yes |
 | `follow_up` | news on something running |
+| `reminder` | something that waits for you alone and has been lying for three days or longer. Once per thread, one a day |
 | `idea` | something new for you |
 
 ## 4. A second script sends it
@@ -123,4 +142,8 @@ Five notes in a row without a reaction lower the limit to one a day.
 
 ## Your reaction
 
-Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records one of four reactions: `used`, `known`, `outdated` or `stop`. Later runs see them. After `stop` there are no more notes on that topic.
+Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records one of four reactions: `used`, `known`, `outdated` or `stop`. Later runs see them.
+
+Often you do not answer a note but simply do what it says. So a run also looks for that in the chats it reads. It has to quote your words, and code checks that you wrote them in that chat after the note was sent. Only `used`, `known` and `outdated` can be found this way. The reaction then shows the quote, and what you say yourself always replaces it.
+
+After `stop` there are no more notes on that topic.

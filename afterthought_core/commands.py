@@ -86,6 +86,11 @@ def pause_end(text: str, cfg: settings.Settings, now: float) -> float | bool | N
     return cfg.midnight(now, days) if days > 0 else None
 
 
+def _short(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= 140 else f"{text[:139]}…"
+
+
 def _paused(cfg: settings.Settings, until: float | bool) -> str:
     return "Paused." if until is True else f"Paused until {cfg.local(until):%d.%m. %H:%M}."
 
@@ -204,10 +209,12 @@ class Commands:
         for run in store.rows("SELECT * FROM runs WHERE finished IS NOT NULL ORDER BY id DESC LIMIT 5"):
             lines.append(f"{cfg.local(run['started']):%d.%m. %H:%M} {run['mode']}: {run['summary']}")
             lines += [f"  - {c}" for c in json.loads(run["considered"])]
+            for point in store.rows("SELECT * FROM points WHERE run_id=? ORDER BY id", run["id"]):
+                became = f"thread {point['thread_id']}" if point["thread_id"] else point["outcome"]
+                lines.append(f"  - open point, {became}: {_short(point['text'])}" + (f" ({point['reason']})" if point["reason"] else ""))
             for note in store.rows("SELECT * FROM notes WHERE run_id=? ORDER BY id", run["id"]):
                 state = f"held back, {note['held_reason']}" if note["state"] == "held" else note["state"]
-                text = note["text"] if len(note["text"]) <= 140 else note["text"][:139] + "…"
-                lines.append(f"  #{note['id']} {state}: {text}")
+                lines.append(f"  #{note['id']} {state}: {_short(note['text'])}")
         return "\n".join(lines) or "No run finished yet."
 
     def _do_threads(self, rest: list[str], here: str) -> str:
