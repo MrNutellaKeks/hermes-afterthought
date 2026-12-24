@@ -35,9 +35,13 @@ class Settings:
     quiet_start: str = "22:00"
     quiet_end: str = "08:00"
     idea_hour: int = 15
+    ideas_per_day: int = 1
     runs_per_day: int = 12
     settle_minutes: int = 20
     fact_check: bool = True
+    calendar: bool = True
+    gmail: bool = False
+    google_calendar: bool = False
     timezone: str = ""
     skip_sources: list[str] = field(
         default_factory=lambda: ["cron", "subagent", "oneshot", "a2a", "api_server", "tool"]

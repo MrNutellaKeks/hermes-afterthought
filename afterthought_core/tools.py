@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
-from . import JOB_THINK, brief, chats, check, gate, github, settings
+from . import JOB_THINK, MOBILE_PLUGIN, brief, chats, check, gate, github, google, mail, settings
 from .hindsight import Hindsight
 from .store import SEARCHES, VERDICTS, Store
 
@@ -21,6 +22,7 @@ ALLOWED = {
 }
 MAX_LOOKUPS = 25
 LINK = re.compile(r"https?://\S+")
+FROM_OTHERS = ("mail:", "calendar", "google_calendar")  # refs whose text a stranger may have written: a mail, an invitation
 
 
 def clean_url(url: str) -> str:
@@ -57,6 +59,14 @@ GITHUB = _schema(
     "afterthought_github",
     "Look at a GitHub repository (owner/repo) or one issue or pull request (owner/repo#12). Read-only.",
     {"ref": STR}, ["ref"],
+)
+MAIL = _schema(
+    "afterthought_mail",
+    "Search the user's Gmail, or read one mail. A search takes words and Gmail's operators, such as from:, subject: or "
+    "newer_than:7d, and returns up to ten mails with sender and subject. Read-only. Links, login codes and attachments are "
+    "left out.",
+    {"query": STR, "ref": {**STR, "description": "A ref from new_mail or an earlier result, mail:<id>."}},
+    [],
 )
 THREAD = _schema(
     "afterthought_thread",
@@ -159,8 +169,55 @@ class Tools:
         cfg = settings.load()
         return brief.begin(
             self.store(), settings.hermes_home() / "state.db", cfg, Hindsight.connect(cfg), time.time(), self.redact,
-            self.execution(),
+            self.execution(), lambda: self.agenda(cfg),
         )
+
+    def agenda(self, cfg: settings.Settings) -> dict[str, Any]:
+        """The next three days: from Google Calendar, and from a paired phone as far as it shares them."""
+        start = cfg.local(time.time())
+        end = start + timedelta(days=3)
+        found = self._phone_agenda(cfg, start.astimezone(), end.astimezone())
+        if cfg.google_calendar:
+            store = self.store()
+            try:
+                found["google_calendar"] = google.events(start, end)
+                store.set("google_calendar_error", "")
+            except google.GoogleError as exc:
+                store.set("google_calendar_error", str(exc))
+        return {k: v for k, v in found.items() if v}
+
+    def _phone_agenda(self, cfg: settings.Settings, start: datetime, end: datetime) -> dict[str, Any]:
+        store = self.store()
+        store.set("has_agenda", False)
+        if not cfg.calendar or not self.ctx.has_plugin(MOBILE_PLUGIN):
+            return {}
+        grants = {g for d in self._phone("mobile_devices").get("devices") or [] for g in d.get("grants") or []}
+        wanted = {
+            "calendar": ("calendar.read", "mobile_calendar_events", {"start": start.isoformat(), "end": end.isoformat()}),
+            "reminders": ("reminders.read", "mobile_reminders_list", {"due_end": end.isoformat(), "limit": 30}),
+        }
+        found, trouble = {}, []
+        for name, (grant, tool, args) in wanted.items():
+            if grant not in grants:
+                continue
+            store.set("has_agenda", True)
+            reply = self._phone(tool, **args, wait_seconds=20, notify_when_ready=False)
+            if reply.get("status") in ("pending", "running"):  # a sleeping phone may need a moment longer
+                reply = self._phone("mobile_request_result", request_id=reply.get("id"), wait_seconds=20)
+            if reply.get("status") == "succeeded":
+                found[name] = (reply.get("result") or {}).get("data")
+            else:
+                trouble.append(f"{name}: {reply.get('error') or 'the phone did not answer in time'}"[:200])
+        store.set("agenda_error", "; ".join(trouble))
+        return found
+
+    def _phone(self, tool: str, **args: Any) -> dict[str, Any]:
+        reply = self.ctx.dispatch_tool(tool, args)
+        try:
+            reply = json.loads(reply) if isinstance(reply, str) else reply
+        except ValueError:
+            reply = None
+        return reply if isinstance(reply, dict) else {}
 
     def memory(self, args: dict[str, Any]) -> Any:
         memory = Hindsight.connect(settings.load())
@@ -194,6 +251,28 @@ class Tools:
             for c in found
         ]}
 
+    def mail(self, args: dict[str, Any]) -> Any:
+        cfg = settings.load()
+        query, ref = str(args.get("query") or "").strip(), str(args.get("ref") or "").strip()
+        if not cfg.gmail:
+            return {"error": "no inbox is connected"}
+        if ref:
+            found = mail.read(ref)
+            if found is None:
+                return {"error": f"there is no mail {ref} to read, or it is about signing in and stays closed"}
+            head, text = found
+            text = self.redact(f"{head.label()}\n{brief.when(cfg, head.at)}\n\n{text}")
+            self.add_evidence({ref: text})
+            return {"ref": ref, "newsletter": head.bulk, "text": text}
+        if not query:
+            return {"error": "pass a query or a ref"}
+        heads = mail.search(query)
+        self.add_evidence({m.ref: self.redact(f"{m.label()}\n{brief.when(cfg, m.at)}") for m in heads})
+        return {"mails": [
+            {"ref": m.ref, "from": self.redact(m.sender), "subject": self.redact(m.subject), "date": brief.when(cfg, m.at)}
+            for m in heads
+        ]}
+
     def github(self, args: dict[str, Any]) -> Any:
         found = github.look(str(args.get("ref") or ""), settings.load().gh_config_dir)
         self.add_evidence({found["ref"]: json.dumps(found, ensure_ascii=False)} if "ref" in found else {})
@@ -201,6 +280,9 @@ class Tools:
 
     def thread(self, args: dict[str, Any]) -> Any:
         store, cfg, now = self.store(), settings.load(), time.time()
+        run = store.open_run(self.execution())
+        if run and _from_others(store.evidence(run["id"])):  # a later run must not find a stranger's link here
+            args = {k: LINK.sub("[link]", v) if k in ("title", "detail") else v for k, v in args.items()}
         thread_id = args.get("thread_id")
         if thread_id is None:
             title = str(args.get("title") or "").strip()
@@ -240,6 +322,8 @@ class Tools:
         )
         reason = gate.objection(store, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
         expires = _when(args["expires_at"], cfg) if args.get("expires_at") else now + gate.NOTE_TTL
+        if source.startswith("mail:"):  # the sender is shown below the note, and the inbox may be gone by then
+            draft.source += f"|{store.evidence_text(run['id'], source).partition(chr(10))[0]}"
         number = store.write(
             """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
@@ -263,6 +347,8 @@ class Tools:
                 settings.hermes_home() / "state.db", draft.source.removeprefix("chat:"), cfg.skip_sources, draft.text
             )
             text = self.redact(chat.excerpt()) if chat else ""
+        if not text and draft.source.startswith("mail:"):
+            text = self.mail({"ref": draft.source}).get("text", "")
         if not text:
             return "the source was not opened in this run. Open it first, then offer the note again"
         try:
@@ -285,7 +371,7 @@ class Tools:
             store.write(
                 "UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number
             )
-        brief.finish(store, settings.load(), run, str(args.get("summary") or ""), considered, now)
+        store.finish_run(run["id"], str(args.get("summary") or ""), considered, now)
         return {"finished": True}
 
     # -- chat tool --------------------------------------------------------------
@@ -302,7 +388,7 @@ class Tools:
 
     # -- hooks --------------------------------------------------------------
 
-    def guard(self, tool_name: str = "", **_: Any) -> dict[str, str] | None:
+    def guard(self, tool_name: str = "", args: Any = None, **_: Any) -> dict[str, str] | None:
         """A run may read and nothing else, whatever tools other plugins or MCP servers bring along."""
         run = self.execution()
         if not run or tool_name.startswith(("afterthought_", "tool_")):
@@ -311,10 +397,31 @@ class Tools:
             return {"action": "block", "message": "Use afterthought_chats to search or read earlier chats."}
         if tool_name not in ALLOWED and tool_name not in settings.load().extra_tools:
             return {"action": "block", "message": f"{tool_name} is not available in an afterthought run, which may only read."}
+        if tool_name == "web_extract" and (strange := self._strange_urls(run, args)):
+            return {"action": "block", "message": (
+                f"Not opened: {', '.join(strange)}. This run has read mail or calendar entries, which strangers can write. It "
+                "may only open pages a search returned, or sites the user already deals with."
+            )}
         self.lookups[run] = self.lookups.get(run, 0) + 1
         if self.lookups[run] > MAX_LOOKUPS:
             return {"action": "block", "message": "No lookups left in this run. Decide with what you have, then finish."}
         return None
+
+    def _strange_urls(self, execution: str, args: Any) -> list[str]:
+        """URLs a run must not open once it has read what a stranger wrote.
+
+        A mail could tell the model to open an address with the user's data in it, and opening a link from a mail can
+        confirm or unsubscribe. So a URL has to come from a search, word for word, or belong to a site the user named."""
+        store = self.store()
+        run = store.open_run(execution)
+        if run is None or not _from_others(store.evidence(run["id"])):
+            return []
+        read = {r["ref"]: r["text"] for r in store.rows("SELECT ref, text FROM evidence WHERE run_id=?", run["id"])}
+        found = {clean_url(u.rstrip('"\\\',)]>')) for ref, text in read.items() if ref == SEARCHES or ref.startswith("http")
+                 for u in re.findall(r"https?://[^\s\"<>\\]+", text)}
+        own = [text for ref, text in read.items() if ref.startswith(("chat:", "memory", "thought:"))]
+        own += [f"{t['title']} {t['detail']} {t['source']}" for t in store.open_threads() if not _from_others({t["source"]})]
+        return [u for u in _asked_urls(args) if clean_url(u) not in found and not _names_host("\n".join(own), u)]
 
     def silence(self, **_: Any) -> str | None:
         """End every run with Hermes' silence marker. Other plugins, like the mobile app's push, announce any other text."""
@@ -336,11 +443,11 @@ class Tools:
     def register(self) -> None:
         for schema, handler in (
             (BEGIN, self.begin), (MEMORY, self.memory), (CHATS, self.chats), (GITHUB, self.github), (THREAD, self.thread),
-            (NOTE, self.note), (DONE, self.done),
+            (NOTE, self.note), (DONE, self.done), (MAIL, self.mail),
         ):
             self.ctx.register_tool(
                 name=schema["name"], toolset=RUN_TOOLSET, schema=schema, handler=self._run_handler(handler),
-                default_platforms=["cron"],
+                default_platforms=["cron"], check_fn=(lambda: settings.load().gmail) if schema is MAIL else None,
             )
         self.ctx.register_tool(name=REPLY["name"], toolset=CHAT_TOOLSET, schema=REPLY, handler=self.reply)
         self.ctx.register_auxiliary_task(
@@ -353,10 +460,23 @@ class Tools:
         self.ctx.register_hook("transform_llm_output", self.silence)
 
 
+def _from_others(refs: set[str]) -> bool:
+    return any(r.startswith(FROM_OTHERS) for r in refs)
+
+
+def _names_host(text: str, url: str) -> bool:
+    host = urlsplit(url if "://" in url else f"https://{url}").hostname or ""
+    return bool(host and re.search(rf"(?<![\w.@-]){re.escape(host)}(?![\w-]|\.\w)", text, re.I))
+
+
+def _asked_urls(args: Any) -> list[str]:
+    asked = args.get("urls") if isinstance(args, dict) else None
+    return [asked] if isinstance(asked, str) else [str(u) for u in asked or []]
+
+
 def opened_pages(args: Any, result: str) -> dict[str, str]:
     """The pages of a web_extract call that came back with content, by URL."""
-    asked = args.get("urls") if isinstance(args, dict) else None
-    asked = [asked] if isinstance(asked, str) else list(asked or [])
+    asked = _asked_urls(args)
     start = result.find("{")
     try:
         pages = json.JSONDecoder().raw_decode(result[start:])[0].get("results") if start >= 0 else None

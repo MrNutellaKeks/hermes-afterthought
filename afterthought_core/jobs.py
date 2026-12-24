@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, brief, settings
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, brief, settings
 from .tools import RUN_TOOLSET
 
 LAUNCHER = '''"""Started by cron. Written by the afterthought plugin; `hermes afterthought remove` deletes it."""
@@ -25,7 +25,6 @@ from afterthought_core import ticks
 ticks.{function}(Path(__file__).resolve().parents[1])
 '''
 SCRIPTS = {JOB_THINK: ("afterthought_think.py", "think"), JOB_SPEAK: ("afterthought_speak.py", "speak")}
-MOBILE_PLUGIN = "hermes-mobile-app-connector"
 
 
 class JobError(RuntimeError):

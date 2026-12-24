@@ -1,8 +1,8 @@
 name: afterthought
-version: 0.2.0
+version: 0.3.0
 manifest_version: 2
 api_version: 1
-description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches one idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
+description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
 author: MrNutellaKeks
 license: MIT
 homepage: https://github.com/MrNutellaKeks/hermes-afterthought
@@ -12,6 +12,7 @@ provides_tools:
   - afterthought_begin
   - afterthought_memory
   - afterthought_chats
+  - afterthought_mail
   - afterthought_github
   - afterthought_thread
   - afterthought_note
@@ -27,9 +28,13 @@ config_schema:
   quiet_start: {type: str, default: "22:00", label: Quiet hours start, description: "HH:MM. Nothing is sent and nothing runs in quiet hours."}
   quiet_end: {type: str, default: "08:00", label: Quiet hours end, description: "HH:MM."}
   idea_hour: {type: int, default: 15, label: Idea hour, description: "Hour (0-23) from which the daily idea run may start. -1 turns ideas off."}
+  ideas_per_day: {type: int, default: 1, label: Ideas per day, description: "Idea runs in one day, two hours apart. They are the most expensive runs."}
   runs_per_day: {type: int, default: 12, label: Runs per day, description: "Most model runs in one day."}
   settle_minutes: {type: int, default: 20, label: Settle minutes, description: "A chat counts as finished after this many quiet minutes."}
   fact_check: {type: bool, default: true, label: Check notes against their source, description: "A small extra model call compares each note with its source before it is sent."}
+  calendar: {type: bool, default: true, label: Calendar and reminders on the phone, description: "Look at the next three days once a day, if the Hermes mobile app shares them."}
+  gmail: {type: bool, default: false, label: Gmail, description: "Read new mail through Google's gwscli. Read-only. Senders, subjects and opened mails go to your model. See /afterthought google."}
+  google_calendar: {type: bool, default: false, label: Google Calendar, description: "Look at the next three days once a day through Google's gwscli. Read-only."}
   timezone: {type: str, default: "", label: Time zone, description: "IANA name. Empty uses the Hermes time zone."}
   skip_sources: {type: list, default: [cron, subagent, oneshot, a2a, api_server, tool], label: Skipped session sources, description: "Session sources that are never read."}
   hindsight_url: {type: str, default: "", label: Hindsight URL, description: "Empty uses what the Hindsight memory plugin uses."}

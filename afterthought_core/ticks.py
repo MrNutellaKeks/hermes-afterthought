@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import JOB_SPEAK, chats, gate, settings
+from . import JOB_SPEAK, chats, gate, mail, settings
 from .store import Store
 
 
@@ -22,7 +22,11 @@ def think(home: Path) -> None:
     wake = False
     try:
         store = Store(settings.data_dir(home) / "data.db")
-        mode = store.get("force") or gate.wake_reason(store, home / "state.db", settings.load(home), time.time())
+        cfg, now = settings.load(home), time.time()
+        mode = store.get("force") or gate.wake_reason(store, home / "state.db", cfg, now)
+        if not mode and gate.mail_check_due(store, cfg, now):
+            mail.check(store, cfg, now)
+            mode = gate.wake_reason(store, home / "state.db", cfg, now)
         if mode:
             store.set("force", None)
             store.set("next_mode", mode)
@@ -81,4 +85,6 @@ def label(source: str, home: Path) -> str:
         return f"https://github.com/{repo}" + (f"/issues/{number}" if number else "")
     if source.startswith("http"):
         return source
-    return {"memory": "🧠 Hindsight", "thought": f"🧠 Hindsight #{rest}", "calendar": "📅", "reminders": "☑️"}.get(kind, source)
+    if kind == "mail":
+        return f"✉️ {rest.partition('|')[2]}".strip()
+    return {"memory": "🧠 Hindsight", "thought": f"🧠 Hindsight #{rest}", "calendar": "📅", "google_calendar": "📅", "reminders": "☑️"}.get(kind, source)

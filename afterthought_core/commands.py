@@ -6,7 +6,7 @@ import json
 import time
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, gate, jobs, settings
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, settings
 from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
@@ -15,6 +15,7 @@ HELP = """/afterthought             what it is doing
 /afterthought why         the last runs, and what was held back
 /afterthought threads     what it keeps an eye on
 /afterthought now [idea]  run right away
+/afterthought google      how to connect Gmail and Google Calendar, and whether it works
 /afterthought off | on    pause and resume
 /afterthought mute <topic> | unmute <topic>
 /afterthought <number> used | known | outdated | stop
@@ -28,6 +29,19 @@ def _memory(store: Store, cfg: settings.Settings) -> str:
     trouble = store.get("memory_error")
     late = f"\nIts last long question (look ahead or idea) got no answer: {trouble}. That run went on without it." if trouble else ""
     return memory.status() + late
+
+
+GOOGLE = {
+    "gmail": ("Gmail", lambda: google.call("gmail", "search_threads", query="in:inbox", pageSize=1)),
+    "google_calendar": ("Google Calendar", lambda: google.call("calendar", "list_calendars")),
+}
+GOOGLE_HELP = """To connect Google, on the machine Hermes runs on and as the same user:
+1. Install gwscli, Google's own command line: https://developers.google.com/workspace/guides/workspace-cli
+2. Open https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true, \
+create the client and download its JSON file.
+3. gwscli auth setup --oauth_client_file=<that file>
+4. gwscli auth login gmail calendar --bundle=readonly
+5. Turn on gmail and google_calendar in the settings of this plugin."""
 
 
 class Commands:
@@ -90,6 +104,11 @@ class Commands:
             f"Last run {cfg.local(run['finished']):%d.%m. %H:%M}: {run['summary']}" if run else "No run finished yet.",
             _memory(store, cfg),
         ]
+        for key, (name, _) in GOOGLE.items():
+            if getattr(cfg, key):
+                lines.append(f"{name}: {store.get(f'{key}_error') or 'on'}.")
+        if cfg.calendar and self.ctx.has_plugin(MOBILE_PLUGIN):
+            lines.append(f"Calendar and reminders on the phone: {self._agenda(store)}")
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
         if cfg.fact_check and store.get("check_error"):
@@ -97,6 +116,24 @@ class Commands:
         if store.get("muted"):
             lines.append(f"Muted: {', '.join(store.get('muted'))}")
         return "\n".join(lines)
+
+    def _agenda(self, store: Store) -> str:
+        if trouble := store.get("agenda_error"):
+            return f"shared, but the last look had trouble. {trouble}"
+        if store.get("has_agenda"):
+            return "shared."
+        return "not shared. In the Hermes app: Settings, Device Access."
+
+    def _do_google(self, rest: list[str], here: str) -> str:
+        cfg, lines, failed = settings.load(), [], False
+        for key, (name, probe) in GOOGLE.items():
+            try:
+                probe()
+                state = "answers"
+            except google.GoogleError as exc:
+                state, failed = str(exc), True
+            lines.append(f"{name}: {state}. " + ("Turned on." if getattr(cfg, key) else f"Turned off, the setting is {key}."))
+        return "\n".join(lines) + (f"\n\n{GOOGLE_HELP}" if failed else "")
 
     def _do_why(self, rest: list[str], here: str) -> str:
         store, cfg = self.store(), settings.load()
@@ -159,7 +196,7 @@ class Commands:
     # -- terminal --------------------------------------------------------------
 
     def argparse(self, parser: Any) -> None:
-        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], on, off, mute, remove")
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, on, off, mute, remove")
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:

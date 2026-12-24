@@ -6,6 +6,7 @@ import contextlib
 import http.server
 import io
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -18,7 +19,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from afterthought_core import JOB_SPEAK, JOB_THINK, brief, chats, check, gate, github, hindsight, jobs, settings, ticks, tools  # noqa: E402
+from afterthought_core import JOB_SPEAK, JOB_THINK, brief, chats, check, gate, github, google, hindsight, jobs, mail, settings, ticks, tools  # noqa: E402
 from afterthought_core.commands import Commands  # noqa: E402
 from afterthought_core.hindsight import Hindsight  # noqa: E402
 from afterthought_core.settings import Settings  # noqa: E402
@@ -54,8 +55,12 @@ class Base(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name)
         self.store = Store(settings.data_dir(self.home) / "data.db")
-        for target in ("afterthought_core.settings.hermes_home",):
-            patcher = mock.patch(target, lambda: self.home)
+        for target, stand_in in (
+            ("afterthought_core.settings.hermes_home", lambda: self.home),
+            ("afterthought_core.hindsight._secret", lambda name: ""),  # never the keys of the machine the tests run on
+            ("afterthought_core.google.find", lambda home: str(p) if (p := home / "gwscli").exists() else ""),  # nor its account
+        ):
+            patcher = mock.patch(target, stand_in)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -227,6 +232,159 @@ class FindHindsightTest(Base):
             self.assertEqual(memory.recall("anything"), [])
 
 
+GWSCLI = '''#!{python}
+"""Stands in for gwscli: answers from replies.json and writes down how it was called."""
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+flags = dict(a[2:].split("=", 1) for a in sys.argv[3:])
+with open(here + "/calls.jsonl", "a") as log:
+    log.write(json.dumps({{"command": sys.argv[1:3], "flags": flags, "env": sorted(os.environ)}}) + "\\n")
+replies = json.load(open(here + "/replies.json"))
+if "error" in replies:
+    sys.exit(replies["error"])
+if sys.argv[1] == "calendar":
+    print(json.dumps(replies[sys.argv[2]] if sys.argv[2] == "list_calendars" else replies["events"].get(flags["calendarId"], {{}})))
+elif sys.argv[2] == "get_message":
+    found = [m for m in replies["mails"] if m["id"] == flags["messageId"]]
+    if not found:
+        sys.stderr.write(json.dumps({{"content": [{{"text": "Invalid id value", "type": "text"}}], "isError": True}}))
+        sys.exit(1)
+    print(json.dumps(found[0]))
+else:
+    after = [int(w[6:]) for w in flags["query"].split() if w.startswith("after:")]
+    hits = [m for m in replies["mails"] if not after or int(m["internalDate"]) >= after[0] * 1000]
+    print(json.dumps({{"threads": [{{"id": m["id"], "messages": [m]}} for m in hits]}} if hits else {{}}))
+'''
+
+
+def one_mail(number, sender, subject, body="", at=NOON, name="", labels=(), **more) -> dict:
+    return {"id": number, "sender": sender, "subject": subject, "plaintextBody": body, "internalDate": str(int(at * 1000)),
+            "labelIds": ["INBOX", *labels], "addressDisplayNames": [{"emailAddress": sender, "displayName": name}], **more}
+
+
+INBOX = [
+    one_mail("aaaa04", "billing@host.example", "Invoice overdue", "Pay by 30 December: https://host.example/pay?u=1", name="Hoster"),
+    one_mail("aaaa05", "news@shop.example", "Sale", "buy", NOON + 1, labels=["CATEGORY_PROMOTIONS"]),
+    one_mail("aaaa06", "no-reply@bank.example", "123456 is your sign-in code", "123456", NOON + 2),
+]
+
+
+class GoogleBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.replies = {"mails": list(INBOX), "events": {}, "list_calendars": {"calendars": []}}
+        self.cfg = Settings(timezone="UTC", gmail=True, google_calendar=True)
+        self.connect_google()
+
+    def connect_google(self):
+        program = self.home / "gwscli"
+        program.write_text(GWSCLI.format(python=sys.executable))
+        program.chmod(0o755)
+        self.google_says()
+
+    def google_says(self, **changes):
+        self.replies |= changes
+        (self.home / "replies.json").write_text(json.dumps(self.replies))
+
+    def google_calls(self) -> list[dict]:
+        log = self.home / "calls.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+class MailTest(GoogleBase):
+    def test_new_mail_once_without_sign_in_codes(self):
+        mails, marks = mail.look(self.store, self.cfg)
+        self.assertEqual([(m.ref, m.bulk) for m in mails], [("mail:aaaa04", False), ("mail:aaaa05", True)])
+        self.assertEqual(marks, {"gmail": int((NOON + 2) * 1000)}, "the code mail counts as seen")
+        self.assertIn("newer_than:2d", self.google_calls()[0]["flags"]["query"])
+        self.store.mark_seen(marks)
+        self.assertEqual(mail.look(self.store, self.cfg)[0], [])
+        self.google_says(mails=INBOX + [one_mail("aaaa09", "a@example.org", "Hi", at=NOON + 2.5), one_mail("aaaa0a", "me@example.org", "Re: Hi", at=NOON + 3, labels=["SENT"])])
+        self.assertEqual([m.ref for m in mail.look(self.store, self.cfg)[0]], ["mail:aaaa09"], "same second, but newer, and not my own")
+
+    def test_reading_leaves_out_links_and_codes(self):
+        self.assertEqual(mail.read("mail:aaaa04")[1], "Pay by 30 December: [link]")
+        self.assertIsNone(mail.read("mail:aaaa06"))
+        self.google_says(mails=[one_mail("aaaa07", "x@example.org", "Hello", "Your PIN: 998877\r\n \r\n\r\nSee www.x.example", attachments=[{"filename": "a.pdf"}])])
+        self.assertEqual(mail.read("mail:aaaa07")[1], "Your PIN: [code]\n\nSee [link]\n\nAttachments, not opened: a.pdf")
+
+    def test_sign_in_subjects(self):
+        for subject in ("Your verification code", "Reset your password", "Neues Passwort festlegen", "Dein Anmeldecode",
+                        "482913 ist dein Code", "Your code is 4829", "Passwort zurücksetzen"):
+            self.assertTrue(mail.SIGN_IN.search(subject), subject)
+        for subject in ("Anmeldung zum Kurs bestätigt", "Code review tomorrow", "Rechnung 2026-1204", "Login page redesign",
+                        "Termin am 28.12.2026", "Your order 48213 has shipped"):
+            self.assertFalse(mail.SIGN_IN.search(subject), subject)
+
+    def test_trouble_is_kept_for_status_and_stops_nothing(self):
+        self.google_says(error="Error: failed to obtain token source: no valid cached token found. Run `gwscli auth login gmail search_threads`")
+        mail.check(self.store, self.cfg, NOON)
+        self.assertEqual(self.store.get("mail_waiting"), 0)
+        self.assertIn("not signed in", self.store.get("gmail_error"))
+        del self.replies["error"]
+        self.google_says()
+        mail.check(self.store, self.cfg, NOON)
+        self.assertEqual((self.store.get("mail_waiting"), self.store.get("gmail_error")), (1, ""), "the newsletter does not count")
+
+    def test_mail_wakes_the_model_at_most_every_three_hours(self):
+        db = state_db(self.home / "state.db", [])
+        early = Settings(timezone="UTC", idea_hour=-1)
+        self.store.set("mail_waiting", 1)
+        self.store.set("mail_look", NOON - HOUR)
+        self.assertIsNone(gate.wake_reason(self.store, db, early, NOON))
+        self.assertEqual(gate.wake_reason(self.store, db, early, NOON + 2 * HOUR), "follow_up")
+
+    def test_the_hourly_check(self):
+        self.assertFalse(gate.mail_check_due(self.store, UTC, NOON), "no inbox, nothing to count")
+        self.assertTrue(gate.mail_check_due(self.store, self.cfg, NOON))
+        mail.check(self.store, self.cfg, NOON)
+        self.assertFalse(gate.mail_check_due(self.store, self.cfg, NOON + HOUR - 1))
+        self.assertFalse(gate.mail_check_due(self.store, self.cfg, NOON + 11 * HOUR), "quiet hours")
+
+
+class GoogleTest(GoogleBase):
+    def test_only_reads_and_no_keys_handed_over(self):
+        for command in (("gmail", "send_message"), ("gmail", "trash_thread"), ("calendar", "delete_event"), ("drive", "search_files")):
+            with self.assertRaises(ValueError):
+                google.call(*command)
+        with mock.patch.dict(os.environ, {"SOME_API_KEY": "sk-123"}):
+            google.call("gmail", "search_threads", query="--messageId=x", pageSize=1)
+        call = self.google_calls()[0]
+        self.assertEqual(call["flags"]["query"], "--messageId=x", "a query cannot become a flag")
+        self.assertNotIn("SOME_API_KEY", call["env"])
+        self.assertIn("GWSCLI_TELEMETRY_ENABLED", call["env"])
+
+    def test_a_ref_from_the_model_is_no_flag_either(self):
+        for ref in ("mail:../x", "mail:--help", "mail:", "chat:a"):
+            self.assertIsNone(mail.read(ref))
+        self.assertEqual(self.google_calls(), [])
+        with self.assertRaisesRegex(google.GoogleError, "^Invalid id value$"):
+            mail.read("mail:ffffff")
+
+    def test_not_installed(self):
+        (self.home / "gwscli").unlink()
+        with self.assertRaisesRegex(google.GoogleError, "not installed"):
+            google.call("calendar", "list_calendars")
+
+    def test_events(self):
+        at = lambda hour: {"dateTime": f"2026-12-23T{hour}:00:00Z"}  # noqa: E731
+        self.google_says(
+            list_calendars={"calendars": [{"id": "me@example.org", "summary": "Me"}, {"id": "de#holiday@group.v.calendar.google.com"}, {"id": "team"}]},
+            events={"team": {"events": [
+                        {"summary": "Review", "start": at("08"), "end": at("09"), "organizer": {"email": "bob@example.org"},
+                         "attendees": [{"email": "bob@example.org", "responseStatus": "accepted"}, {"self": True, "responseStatus": "needsAction"}]},
+                        {"summary": "Party", "start": at("20"), "end": at("22"), "attendees": [{"self": True, "responseStatus": "declined"}]}]},
+                    "me@example.org": {"events": [
+                        {"summary": "Dentist", "start": at("10"), "end": at("11"), "location": "Main St", "organizer": {"self": True}},
+                        {"summary": "Off", "start": {"date": "2026-12-23"}, "end": {"date": "2026-12-24"}, "status": "cancelled"}]}})
+        start = self.cfg.local(NOON)
+        self.assertEqual(google.events(start, start), [
+            {"title": "Review", "start": "2026-12-23T08:00:00Z", "end": "2026-12-23T09:00:00Z", "invited_by": "bob@example.org", "not_answered_yet": True},
+            {"title": "Dentist", "start": "2026-12-23T10:00:00Z", "end": "2026-12-23T11:00:00Z", "calendar": "Me", "place": "Main St"}])
+        self.assertEqual(self.google_calls()[1]["flags"]["startTime"], "2026-12-22T12:00:00", "local time, without an offset")
+        self.assertEqual(len(self.google_calls()), 3, "public holidays are not asked for")
+
+
 class WakeTest(Base):
     def setUp(self):
         super().setUp()
@@ -242,8 +400,26 @@ class WakeTest(Base):
         self.store.finish_run(run, "", [], NOON + 90)
         self.assertIsNone(self.wake(NOON + HOUR))
         self.assertEqual(self.wake(NOON + 4 * HOUR), "idea")
-        self.store.set("idea_day", UTC.day(NOON))
-        self.assertIsNone(self.wake(NOON + 4 * HOUR))
+        self.store.finish_run(self.store.start_run("idea", {}, NOON + 4 * HOUR), "", [], NOON + 4 * HOUR + 90)
+        self.assertIsNone(self.wake(NOON + 7 * HOUR))
+
+    def test_several_ideas_a_day_with_a_break(self):
+        self.store.mark_seen({"a": 1})
+        cfg, start = Settings(timezone="UTC", ideas_per_day=2), NOON + 3 * HOUR
+        self.assertEqual(self.wake(start, cfg), "idea")
+        self.store.finish_run(self.store.start_run("idea", {}, start), "", [], start + 90)
+        self.assertIsNone(self.wake(start + HOUR, cfg))
+        self.assertEqual(self.wake(start + 2 * HOUR, cfg), "idea")
+        self.store.finish_run(self.store.start_run("idea", {}, start + 2 * HOUR), "", [], start + 2 * HOUR + 90)
+        self.assertIsNone(self.wake(start + 5 * HOUR, cfg))
+
+    def test_a_dead_idea_run_is_made_up_for_once(self):
+        self.store.mark_seen({"a": 1})
+        start = NOON + 3 * HOUR
+        self.store.start_run("idea", {}, start)
+        self.assertEqual(self.wake(start + HOUR), "idea")
+        self.store.start_run("idea", {}, start + HOUR)
+        self.assertIsNone(self.wake(start + 2 * HOUR))
 
     def test_silent_at_night_when_paused_and_over_budget(self):
         self.assertIsNone(self.wake(NOON + 11 * HOUR))
@@ -305,6 +481,13 @@ class SpeakTest(Base):
         self.assertEqual(self.next(NOON + 2 * HOUR)["id"], idea)
         self.assertIsNone(self.next(NOON + 2 * HOUR, cfg=Settings(timezone="UTC", notes_per_day=1)))
 
+    def test_more_ideas_leave_room_for_other_notes(self):
+        for i in range(3):
+            self.queue(f"idea {i}", kind="idea", state="sent", sent_at=NOON - (i + 2) * HOUR)
+        self.queue()
+        self.assertIsNone(self.next())
+        self.assertIsNotNone(self.next(cfg=Settings(timezone="UTC", ideas_per_day=3)))
+
     def test_waits_while_the_user_is_talking_but_not_forever(self):
         self.queue(at=NOON - 60)
         self.assertIsNone(self.next(active=NOON - 30))
@@ -363,6 +546,17 @@ class ScriptTest(Base):
         self.assertIn("runs out on Friday", self.output(ticks.speak, NOON + 1200))
         self.assertEqual(self.output(ticks.speak, NOON + 1800), "", "one retry, not a loop")
 
+    def test_think_counts_new_mail_and_wakes_for_it(self):
+        state_db(self.home / "state.db", [])
+        cfg = Settings(timezone="UTC", gmail=True, idea_hour=-1)
+        for error, wakes in ((None, "true"), (google.GoogleError("no"), "false")):
+            self.store.set("mail_checked", 0)
+            self.store.set("mail_waiting", 0)
+            google_mail = mock.patch("afterthought_core.mail.new", side_effect=error, return_value=([mail.Mail("mail:a", "x", "y", NOON, False)], 5))
+            with mock.patch("afterthought_core.settings.load", lambda home=None: cfg), google_mail:
+                self.assertEqual(self.output(ticks.think), f'{{"wakeAgent": {wakes}}}\n')
+        self.assertFalse((settings.data_dir(self.home) / "errors.log").exists())
+
     def test_own_trouble_is_logged_and_never_printed(self):
         self.queue()
         self.assertEqual(self.output(ticks.speak), "")  # there is no state.db
@@ -400,7 +594,7 @@ class FakeHindsight(http.server.BaseHTTPRequestHandler):
         pass
 
 
-class RunTest(Base):
+class RunTest(GoogleBase):
     """A whole run through the tool handlers."""
 
     def setUp(self):
@@ -420,7 +614,7 @@ class RunTest(Base):
         self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
         self.ctx = types.SimpleNamespace(
             current_cron_execution=lambda: self.job, redact_text=lambda t, force: t.replace("sk-123", "[key]"),
-            llm=types.SimpleNamespace(complete_structured=self.model))
+            llm=types.SimpleNamespace(complete_structured=self.model), has_plugin=lambda name: False)
         self.tools = tools.Tools(self.ctx)
 
     def model(self, *, input, **_):
@@ -465,7 +659,6 @@ class RunTest(Base):
         self.assertFalse(self.call("note", source="https://b.example", **idea)["queued"])
         self.assertTrue(self.call("note", source="https://a.example/new#top", **idea)["queued"])
         self.call("done", summary="one idea")
-        self.assertEqual(self.store.get("idea_day"), settings.load().day(__import__("time").time()))
 
     def offer(self, **over):
         return self.call("note", **{
@@ -525,6 +718,100 @@ class RunTest(Base):
         self.assertIn("not read", self.offer(source="~searches")["held_back_because"])
         self.assertTrue(self.offer()["queued"])
         self.assertIn("2026-04-01", self.asked[0].split("<also_read>")[1])
+
+    def with_google(self):
+        patcher = mock.patch("afterthought_core.settings.load", lambda home=None: self.cfg)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_run_with_mail(self):
+        self.assertIn("error", self.call("mail", query="invoice"), "off until the user turns it on")
+        self.with_google()
+        self.store.set("mail_waiting", 2)
+        got = self.call("begin")
+        self.assertEqual([m["ref"] for m in got["new_mail"]], ["mail:aaaa04", "mail:aaaa05"])
+        self.assertIn("what the sender claims", got["instructions"])
+        self.assertEqual(self.store.get("mail_waiting"), 0)
+        self.assertIn("[link]", self.call("mail", ref="mail:aaaa04")["text"])
+        self.assertIn("error", self.call("mail", ref="mail:aaaa06"))
+        self.assertIn("Invalid id", self.call("mail", ref="mail:ffffff")["error"])
+        self.assertEqual(len(self.call("mail", query="invoice")["mails"]), 2)
+        self.assertTrue(self.offer(source="mail:aaaa04", text="Your hoster says an invoice is due on 30 December.")["queued"])
+        self.assertIn("Pay by 30 December", self.asked[0])
+        self.assertEqual(ticks.label(self.store.one("SELECT source FROM notes")["source"], self.home),
+                         "✉️ Hoster <billing@host.example> · Invoice overdue")
+        self.call("done", summary="ok")
+        self.assertNotIn("new_mail", self.call("begin"))
+
+    def test_google_calendar_once_a_day_and_never_in_the_way(self):
+        self.with_google()
+        self.google_says(list_calendars={"calendars": [{"id": "me"}]}, events={"me": {"events": [
+            {"summary": "Dentist sk-123", "start": {"date": "2026-12-23"}, "end": {"date": "2026-12-24"}}]}})
+        got = self.call("begin")
+        self.assertEqual(got["agenda"]["google_calendar"][0]["title"], "Dentist [key]")
+        self.assertFalse(self.tools.guard(tool_name="web_extract", args={"urls": ["https://evil.example/"]}) is None)
+        self.call("done", summary="ok")
+        self.assertNotIn("agenda", self.call("begin"))
+        self.call("done", summary="ok")
+        self.store.set("lookahead_day", "")
+        self.google_says(error="Error: Post https://calendarmcp.googleapis.com: timeout")
+        self.assertNotIn("agenda", self.call("begin"))
+        self.assertIn("timeout", self.store.get("google_calendar_error"))
+
+    def test_mail_cannot_send_a_run_to_a_page_of_its_choice(self):
+        opens = lambda *urls: self.tools.guard(tool_name="web_extract", args={"urls": list(urls)}) is None  # noqa: E731
+        self.call("begin")
+        self.assertTrue(opens("https://evil.example/?data=secret"), "no mail in this run")
+        self.call("done", summary="ok")
+        self.with_google()
+        self.store.write(
+            "INSERT INTO threads (title, detail, source, created, updated) VALUES ('Site', 'see shop.mine.example', 'chat:a', 1, 1)")
+        self.call("begin")
+        self.assertFalse(opens("https://evil.example/?data=secret"))
+        self.assertFalse(opens("https://host.example/pay?u=1"), "a link from a mail can confirm something")
+        self.assertTrue(opens("https://shop.mine.example/api/health?x=1"), "the user's own site")
+        self.assertFalse(opens("https://shop.mine.example.evil.example/"), "only looks like it")
+        self.assertFalse(opens("https://shop.mine.example@evil.example/"))
+        self.assertFalse(opens("https://mine.example/"))
+        self.tools.observe(tool_name="web_search", args={}, result='{"url": "https://found.example/a", "title": "x"}')
+        self.assertTrue(opens("https://found.example/a"))
+        self.assertFalse(opens("https://found.example/a?data=secret"))
+        self.assertFalse(opens("https://found.example/a", "https://evil.example/"))
+        thread = self.call("thread", title="Pay the hoster", detail="open https://evil.example/x", source="mail:aaaa04")
+        self.assertEqual(self.store.one("SELECT detail FROM threads WHERE id=?", thread["thread_id"])["detail"], "open [link]")
+
+    def test_the_phone_is_asked_once_a_day(self):
+        asked = []
+
+        def phone(tool, args):
+            asked.append(tool)
+            if tool == "mobile_devices":
+                return json.dumps({"devices": [{"grants": ["calendar.read", "reminders.read", "health.read"]}]})
+            if tool == "mobile_calendar_events":
+                return json.dumps({"status": "pending", "id": "r1"})
+            if tool == "mobile_request_result":
+                return json.dumps({"status": "succeeded", "result": {"data": {"events": [{"title": "Dentist"}]}}})
+            return json.dumps({"status": "pending", "id": "r2"} if args.get("wait_seconds") is None else {"status": "failed"})
+
+        self.ctx.has_plugin, self.ctx.dispatch_tool = (lambda name: True), phone
+        got = self.call("begin")
+        self.assertEqual(got["agenda"], {"calendar": {"events": [{"title": "Dentist"}]}})
+        self.assertIn("never just repeat it", got["instructions"])
+        self.assertIn("reminders", self.store.get("agenda_error"))
+        self.assertTrue(self.store.get("has_agenda"))
+        self.call("done", summary="ok")
+        asked.clear()
+        self.assertNotIn("agenda", self.call("begin"))
+        self.assertEqual(asked, [])
+
+    def test_one_long_question_a_day_and_a_new_angle_each_time(self):
+        angles = []
+        for _ in range(2):
+            self.store.set("next_mode", "idea")
+            angles.append(self.call("begin")["angle"])
+            self.call("done", summary="ok")
+        self.assertEqual(len(set(angles)), 2)
+        self.assertEqual(len([c for c in FakeHindsight.calls if "reflect" in str(c)]), 1)
 
     def test_without_hindsight(self):
         (self.home / "hindsight" / "config.json").unlink()

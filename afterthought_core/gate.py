@@ -19,6 +19,8 @@ REPEAT_DAYS = 45
 REPEAT_OVERLAP = 0.6
 NOTE_TTL = 36 * 3600
 USER_BUSY = 10 * 60
+IDEA_GAP = 2 * 3600
+MAIL_CHECK, MAIL_GAP = 3600, 3 * 3600  # count new mail every hour, wake the model for it at most every three
 MAX_HOLD = 3 * 3600
 UNSUPPORTED = "the source does not back this up"
 REVIEW_HOLD = 14 * 3600  # long enough for the first run of the morning to look at an evening chat
@@ -37,13 +39,31 @@ def wake_reason(store: Store, db: Path, cfg: Settings, now: float) -> str | None
     today = [r for r in store.rows("SELECT * FROM runs WHERE started>?", now - 90000) if cfg.day(r["started"]) == cfg.day(now)]
     if len(today) >= cfg.runs_per_day:
         return None
-    if store.due_threads(now) or (store.get("has_memory") and store.get("lookahead_day") != cfg.day(now)):
+    if store.due_threads(now):
+        return "follow_up"
+    if (store.get("has_memory") or store.get("has_agenda") or cfg.google_calendar) and store.get("lookahead_day") != cfg.day(now):
+        return "follow_up"
+    if store.get("mail_waiting") and now - store.get("mail_look", 0) >= MAIL_GAP:
         return "follow_up"
     if chats.finished(db, store.seen(), cfg.skip_sources, now, cfg.settle_minutes, limit=1):
         return "follow_up"
-    if 0 <= cfg.idea_hour <= cfg.local(now).hour and store.get("idea_day") != cfg.day(now):
-        return "idea"
-    return None
+    return "idea" if _idea_due(cfg, [r for r in today if r["mode"] == "idea"], now) else None
+
+
+def _idea_due(cfg: Settings, tries: list[dict[str, Any]], now: float) -> bool:
+    """Whether another idea run may start. One that died is made up for once a day, not over and over."""
+    done = [r for r in tries if r["finished"] is not None]
+    return (
+        0 <= cfg.idea_hour <= cfg.local(now).hour and len(done) < cfg.ideas_per_day and len(tries) <= cfg.ideas_per_day
+        and all(now - r["started"] >= IDEA_GAP for r in done)
+    )
+
+
+def mail_check_due(store: Store, cfg: Settings, now: float) -> bool:
+    return bool(
+        cfg.gmail and not store.get("paused") and not cfg.is_quiet(now)
+        and now - store.get("mail_checked", 0) >= MAIL_CHECK
+    )
 
 
 # -- what may be said -------------------------------------------------------
@@ -121,8 +141,10 @@ def next_note(store: Store, cfg: Settings, now: float, last_active: float) -> di
     queued = store.rows("SELECT * FROM notes WHERE state='queued'")
     if not queued:
         return None
-    sent = store.rows("SELECT sent_at FROM notes WHERE state='sent' ORDER BY sent_at DESC LIMIT 50")
-    if len([n for n in sent if cfg.day(n["sent_at"]) == cfg.day(now)]) >= daily_limit(store, cfg, now):
+    sent = store.rows("SELECT kind, sent_at FROM notes WHERE state='sent' ORDER BY sent_at DESC LIMIT 50")
+    today = [n["kind"] for n in sent if cfg.day(n["sent_at"]) == cfg.day(now)]
+    extra_ideas = max(0, min(today.count("idea"), cfg.ideas_per_day) - 1)  # they must not use up the room for the rest
+    if len(today) - extra_ideas >= daily_limit(store, cfg, now):
         return None
     if sent and now - sent[0]["sent_at"] < cfg.gap_minutes * 60:
         return None
