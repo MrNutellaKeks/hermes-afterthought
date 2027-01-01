@@ -933,11 +933,26 @@ class RunTest(RunBase):
         self.assertIn("sends no more", self.offer()["held_back_because"])
         self.assertEqual(len(self.asked), UTC.failed_checks)
 
-    def test_a_check_that_cannot_run_holds_nothing_back_but_shows(self):
+    def test_a_check_that_cannot_run_holds_the_note_back_and_shows(self):
         self.call("begin")
         self.answer = RuntimeError("no credits")
-        self.assertTrue(self.offer()["queued"])
+        held = self.offer()
+        self.assertFalse(held["queued"])
+        self.assertIn("not verified", held["held_back_because"])
         self.assertIn("no credits", self.store.get("check_error"))
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
+        self.assertEqual(self.store.notes(0, ("held",))[0]["held_reason"], held["held_back_because"])
+
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.offer()["queued"], "a recovered checker can queue a verified note")
+        self.assertEqual(self.store.get("check_error"), "")
+
+    def test_an_unusable_check_answer_holds_the_note_back(self):
+        self.call("begin")
+        self.answer = {"wrong_fact": ""}  # incomplete structured reply
+        self.assertFalse(self.offer()["queued"])
+        self.assertIn("no usable answer", self.store.get("check_error"))
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
 
     def test_the_check_can_be_turned_off(self):
         self.call("begin")
@@ -1435,7 +1450,7 @@ class CronTest(Base):
         self.assertEqual([j["name"] for j in self.jobs], ["someone else's"])
         self.assertEqual(list((self.home / "scripts").iterdir()), [])
 
-    def test_status_says_when_notes_go_out_unchecked(self):
+    def test_status_says_when_notes_require_a_working_check(self):
         commands = Commands(self.ctx)
         commands.run(["setup", "telegram:1"])
         self.assertIn("Hindsight: not set up", commands.run([]))
@@ -1445,7 +1460,7 @@ class CronTest(Base):
             self.store.set("memory_error", "HTTP 524")
             self.assertIn("got no answer: HTTP 524", commands.run([]))
         self.store.set("check_error", "no credits")
-        self.assertIn("was not checked: no credits", commands.run([]))
+        self.assertIn("no credits. New notes requiring a check are held back", commands.run([]))
 
     def test_settings_are_shown_with_what_does_not_fit(self):
         commands, raw = Commands(self.ctx), {}
@@ -1601,6 +1616,18 @@ class WatchTest(RunBase):
         self.assertEqual(self.thread()["state"], "open", "other news does not keep the promise")
         self.assertTrue(self.tell(source="github:me/app#4")["queued"])
         self.assertEqual((self.thread()["state"], self.thread()["outcome"]), ("closed", "told the user in #2"))
+
+    def test_unavailable_check_keeps_a_requested_watch_open(self):
+        self.promise()
+        self.call("begin")
+        self.tools.add_evidence({"github:me/app#4": "state: MERGED"})
+        self.answer = TimeoutError("checker timed out")
+        self.assertFalse(self.tell(source="github:me/app#4")["queued"])
+        self.assertEqual(self.thread()["state"], "open")
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.tell(source="github:me/app#4")["queued"])
+        self.assertEqual(self.thread()["state"], "closed")
 
     def test_a_note_taken_back_leaves_the_promise(self):
         self.promise()
@@ -1921,6 +1948,13 @@ class DraftTest(RunBase):
         self.assertEqual((agreed["recorded"], agreed["note"]["draft"]["text"]), ("used", "changed by the user"))
         self.assertIn("covers on_yes and nothing else", agreed["note"]["draft"]["how"])
         self.assertNotIn("anyone can write", agreed["note"]["draft"]["how"])
+
+    def test_unavailable_check_never_sends_a_draft(self):
+        self.write()
+        self.answer = TimeoutError("checker timed out")
+        self.assertFalse(self.ready()["queued"])
+        self.assertEqual(self.spoken(), "")
+        self.assertEqual(self.reply(), {"error": "there is no sent note #1"})
 
     def test_a_note_says_whether_there_is_something_to_prepare(self):
         self.assertIn("say whether this can be done ahead", self.offer(no_draft="")["error"])

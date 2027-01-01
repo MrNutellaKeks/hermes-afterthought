@@ -173,8 +173,9 @@ class Commands:
             lines.append(f"Calendar and reminders on the phone: {self._agenda(store)}")
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
-        if cfg.fact_check and store.get("check_error"):
-            lines.append(f"The last source check did not work, so its note was not checked: {store.get('check_error')}")
+        if store.get("check_error"):
+            lines.append(f"The last source or rule check did not work: {store.get('check_error')}. "
+                         "New notes requiring a check are held back when it fails.")
         if laid_down := rules.every(store):
             lines.append(f"Rules: {len(laid_down)}, see /afterthought rules.")
         if store.get("muted"):

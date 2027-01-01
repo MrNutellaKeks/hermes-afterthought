@@ -564,7 +564,7 @@ class Tools:
     ) -> tuple[str, list[int]]:
         """Why this note is held back, or "", and the weekdays a rule keeps it from.
 
-        A check that cannot run holds nothing back, status shows it. What the user asked for is not measured by their rules."""
+        A check that cannot run holds the note back, status shows it. What the user asked for is not measured by their rules."""
         text, laid_down = "", [] if offer.asked else [rules.shown(r) for r in rules.every(store)]
         if cfg.fact_check:
             text, missing = self._source_of(store, cfg, offer, run_id)
@@ -580,7 +580,7 @@ class Tools:
             )
         except check.CheckFailed as exc:
             store.set("check_error", str(exc))
-            return "", []
+            return "the source check could not run, so this note was not verified", []
         store.set("check_error", "")
         reason, not_on = rules.outcome(store, seen.broken)
         return reason or (f"{gate.UNSUPPORTED}: {seen.wrong.rstrip('.')}" if seen.wrong else ""), not_on
