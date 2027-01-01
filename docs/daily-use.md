@@ -1,16 +1,17 @@
 # Daily use
 
-Afterthought writes to you in the chat you chose at setup. A note looks like this:
+Afterthought writes to you in the chat you chose at setup. This example shows all the parts a note can have:
 
 ```
-💭 The report about your bathroom heating is due tomorrow, Sunday 10 January, and no chat
-says it has gone out. I have written it: broken since 3 January, with a request for a
-repair date. Only your name and address are missing.
+💭 You enter every new service in your Cloudflare tunnel by hand. One wildcard rule in
+front of the catch-all rule makes that unnecessary. The rule is ready, with the steps
+to test it.
 
-👍 I put in your name and address and give you the final text. Sending it stays with you.
-📎 Letter to the landlord: bathroom heating
+👍 I add the rule to your tunnel, leave the others as they are, and test it with a new
+subdomain.
+📎 Wildcard rule for the tunnel
 
-#7 · 💬 Bathroom heating
+#7 · https://developers.cloudflare.com/cloudflare-one/
 ```
 
 | | |

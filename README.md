@@ -4,24 +4,25 @@
 
 A plugin for [Hermes Agent](https://hermes-agent.nousresearch.com) that writes to you first. It reads your chats once they have gone quiet, follows up on what is still open, and sends you a note when it has found something worth your time.
 
-![A chat about a broken heating ends. Four days later the assistant writes that the report is due tomorrow, with the finished letter attached.](docs/demo.gif)
+![In July a chat about a Discord bot with voice messages ends. In December the assistant finds a voice model that fits, writes about it, and builds the bot after the answer.](docs/demo.gif)
 
-*Made-up data, laid out by hand. The note and the file name come from the plugin.*
+*A real note and what came of it, translated and shortened. The chat window is drawn.*
 
-This one is real. It is the note from its first run, translated and with the address replaced:
+Ten of the 18 notes it sent me in its first eleven days were ideas like this one. Some of the others, also real and shortened:
 
-> 💭 The old worker is running again: the health page reports a fresh heartbeat although we stopped it at 16:20. That makes two workers posting at once. Stop the old one again before you switch the DNS.
->
-> #1 · https://example.org/api/health
-
-Nobody had asked. It had read the chat about the migration, opened the health page to see whether the plan held, and it did not.
+| The note | How it got there |
+|---|---|
+| 💭 The old worker is running again, although we stopped it at 16:20. Two of them are posting at once now. Stop it before you switch the DNS. | It had read the chat about the migration and opened the health page to see whether the plan held. |
+| 💭 The checks on your main branch have been failing since this evening. Tell me, and I will look into it. | It looked at the repository again after three merges. I said yes. |
+| 💭 The 22 mockups for your display have been waiting for your choice since 21 December. | Nothing but my answer was missing, for four days. |
+| 💭 On 18 February Roblox moves all R15 games to new avatar joints. If yours still opts out, animations can break. | An idea too. It was looking for risks in my projects that nobody had checked. |
 
 ## What you get
 
 | | |
 |---|---|
 | **Follow-ups** | It keeps a list of what stays open after a chat: a promise, a postponed decision, a pull request in review, a date. When one is due it looks at the current state first, and then decides whether you need to hear about it. |
-| **Work done ahead** | Where a note would end with "I could write that for you", it is already written and attached: the letter, the config, the comparison. Nothing is carried out before your yes. |
+| **Work done ahead** | Where a note would end with "I could write that for you", it is already written and attached: the config, the reply, the comparison. Nothing is carried out before your yes. |
 | **An eye on things** | "Tell me when that pull request is merged." It looks regularly and writes when it has happened. |
 | **A look at failures** | When a cron job or the checks of your pull request stay broken for an hour, it looks for the cause and a way out. |
 | **One idea a day** | It takes something you own, build or once wished for, researches it, and suggests one concrete step. |
@@ -61,9 +62,9 @@ Answer a note as you would answer a person. "Yes, do it", "not now" and "I alrea
 
 There are [more commands](docs/daily-use.md#all-commands), but you can go a long way without them.
 
-![The answer to /afterthought why lists the last runs, what they dropped, and an idea that was held back because of a rule.](docs/why.png)
+![The answer to /afterthought why lists the last runs, what they dropped, and a note that was held back because it named the wrong version.](docs/why.png)
 
-*Made-up data again, printed by the real command.*
+*Two real runs, translated and shortened, printed by the real command. The first try of #26 named a version its source did not have, so it was held back and corrected.*
 
 ## Before you install
 
