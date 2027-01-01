@@ -30,7 +30,7 @@ For everything else, a few settings go a long way:
 |---|---|
 | fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
-| no concerts far away, nothing about work on weekends | tell your assistant, or `/afterthought rule <text>`. [Rules](how-it-works.md#your-rules) are not settings |
+| no concerts far away, nothing about work on weekends | tell your assistant, or `/afterthought rule <text>`. [Rules](daily-use.md#rules) are not settings |
 | notes without prepared work | `drafts: false` |
 | no reminders about things I left lying | `reminders_per_day: 0` |
 | nothing about failed jobs or checks | `failed_jobs: false`, `failed_pulls: false` |
@@ -100,7 +100,7 @@ The defaults in these tables are the ones of `normal`.
 
 ## Drafts
 
-The [work it does ahead](how-it-works.md#drafts).
+The [work it does ahead](daily-use.md#drafts).
 
 | Setting | Default | Range | |
 |---|---|---|---|
@@ -112,7 +112,7 @@ The [work it does ahead](how-it-works.md#drafts).
 
 ## Watching
 
-What you asked it to watch, and [what breaks on its own](how-it-works.md#failures).
+[What you asked it to watch](daily-use.md#things-to-watch), and [what breaks on its own](how-it-works.md#failures).
 
 | Setting | Default | Range | |
 |---|---|---|---|
@@ -181,10 +181,10 @@ How to connect it: [Mail and calendar](mail-and-calendar.md).
 
 ## Your own instructions
 
-`extra_instructions` is added to the task of every run. It shapes what a run looks for and how it writes, and cannot give it more rights. Some that work well as a start:
+`extra_instructions` is added to the task of every run. It shapes what a run looks for and how it writes, and cannot give it more rights. What you never want to hear is better off as a [rule](daily-use.md#rules), because every note is checked against those. Some that work well as a start:
 
 - Write in German, informal.
-- Never write about work on weekends.
+- Keep notes to two sentences.
 - Ideas only about the house and the garden.
 - Tell me about every reply from my landlord.
 

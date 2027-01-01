@@ -45,4 +45,4 @@ Everything you add also goes to the model that runs Afterthought. If you keep a 
 
 ## How well tested is this?
 
-It is new in 0.4. Reading was tested on one machine with three more profiles, and a whole run with made-up chats in two profiles. Embedded mode with several daemons has only been tested against a stand-in.
+Reading was tested on one machine with three more profiles, and a whole run with made-up chats in two profiles. Embedded mode with several daemons has only been tested against a stand-in.

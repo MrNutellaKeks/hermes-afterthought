@@ -554,7 +554,8 @@ class Tools:
         if asked and not reason:
             watch.told(store, thread, number, now)
         if reason:
-            return {"queued": False, "held_back_because": reason}
+            hint = {"next": "Do not offer it in other words."} if reason.startswith(rules.AGAINST) else {}
+            return {"queued": False, "held_back_because": reason, **hint}
         waits = {"waits_because_of_a_rule": f"not sent on {', '.join(rules.DAYS[d] for d in not_on)}"} if not_on else {}
         return {"queued": True, "number": number, **waits}
 

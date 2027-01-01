@@ -19,6 +19,7 @@ from .store import Store
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 MOST = 30
 SHORTEST, LONGEST = 8, 300
+AGAINST = "it goes against rule"
 
 
 def every(store: Store) -> list[dict[str, Any]]:
@@ -68,7 +69,7 @@ def outcome(store: Store, broken: list[int]) -> tuple[str, list[int]]:
     """What follows when a note goes against these rules: why it is held back, or the weekdays it has to wait out."""
     found = [r for r in every(store) if r["id"] in broken]
     if always := next((r for r in found if not r["days"]), None):
-        return f"it goes against rule {always['id']} of the user: '{always['text']}'. Do not offer it in other words", []
+        return f"{AGAINST} {always['id']} of the user: '{always['text']}'", []
     return "", sorted({d for r in found for d in r["days"]})
 
 

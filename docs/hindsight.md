@@ -13,7 +13,7 @@
 
 ## With Hindsight
 
-If you use the Hindsight memory plugin, there is usually nothing to set up. Afterthought reads the server address and the bank from `~/.hermes/hindsight/config.json` and the key from `HINDSIGHT_API_KEY`.
+If you use the Hindsight memory plugin, there is usually nothing to set up. Afterthought reads the server address and the bank from `~/.hermes/hindsight/config.json` and the key from `HINDSIGHT_API_KEY`. A key that stands in the file is not used. If yours is only there, set the variable too: `hermes config set HINDSIGHT_API_KEY <key>`.
 
 `/afterthought` shows what it found and whether it answers:
 
@@ -49,4 +49,4 @@ Nothing to set up. Your chats are all it knows, so:
 - Dates come from chats it has read, and from mail and calendar if you connect them.
 - Idea runs may cost more, because it has to search your chats for what Hindsight would have told it.
 
-This mode has only had one follow-up run and one idea run, on a copy of a real chat history and with version 0.1. Both finished. It has not been in daily use yet.
+I use Afterthought with Hindsight every day. Without it there have only been test runs, on a copy of a real chat history and on made-up chats. If something is off in daily use, please [tell me](https://github.com/MrNutellaKeks/hermes-afterthought/issues).

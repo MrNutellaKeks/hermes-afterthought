@@ -351,6 +351,28 @@ class FindHindsightTest(Base):
         named = self.connect({"mode": "local_embedded"}, cfg=Settings(hindsight_url="http://x:1", hindsight_bank="b"))
         self.assertEqual((named.url, named.bank, named.profile), ("http://x:1", "b", ""))
 
+    def test_a_key_in_the_file_of_the_memory_plugin_is_left_alone(self):
+        """Plugins get keys through Hermes, not out of somebody else's file. So status has to say where to put it."""
+        refused = mock.patch.object(Hindsight, "_call", side_effect=hindsight.Refused(401, ""))
+        for name in ("apiKey", "api_key"):
+            memory = self.connect({"mode": "cloud", name: "in-the-file"})
+            self.assertEqual(memory.key, "")
+            self.assertNotIn("in-the-file", repr(memory))
+            with refused:
+                self.assertIn("the key in hindsight/config.json is not read", memory.status())
+        memory = self.connect({"mode": "cloud", "apiKey": "in-the-file"}, {"HINDSIGHT_API_KEY": "k"})
+        self.assertEqual(memory.key, "k")
+        with refused:
+            self.assertIn("check HINDSIGHT_API_KEY", memory.status())
+
+    def test_what_is_read_from_the_environment_is_declared(self):
+        """The catalog asks for that, and a user sees it before installing."""
+        root = Path(__file__).resolve().parents[1]
+        used = set(re.findall(r'secret\("(\w+)"\)', (root / "afterthought_core" / "hindsight.py").read_text(encoding="utf-8")))
+        declared = set(re.findall(r"(?m)^  - name: (\w+)$", (root / "plugin.yaml").read_text(encoding="utf-8")))
+        self.assertTrue(used)
+        self.assertEqual(used, declared)
+
     def test_status_names_the_trouble(self):
         with mock.patch.object(Hindsight, "_call", side_effect=hindsight.Refused(401, "")):
             self.assertIn("check HINDSIGHT_API_KEY", Hindsight("https://h.example", "me").status())
@@ -2095,7 +2117,9 @@ class RuleTest(RunBase):
         self.assertTrue(self.offer()["queued"], "there is no rule 7")
         self.assertIn("<rules>\n1: Nothing about backups\n</rules>", self.asked[0])
         self.answer["broken_rules"] = [1]
-        self.assertIn("goes against rule 1 of the user: 'Nothing about backups'", self.offer(text="Your photos are not in any copy so far.", topic="x")["held_back_because"])
+        held = self.offer(text="Your photos are not in any copy so far.", topic="x")
+        self.assertEqual(held, {"queued": False, "held_back_because": "it goes against rule 1 of the user: 'Nothing about backups'",
+                                "next": "Do not offer it in other words."})
 
     def test_without_rules_nothing_is_said_about_them(self):
         got = self.call("begin")
@@ -2198,6 +2222,18 @@ class GithubTest(unittest.TestCase):
     def test_refuses_anything_but_a_ref(self):
         for ref in ("--help", "a/b; rm", "a/b#x", "../etc", "a"):
             self.assertIn("error", github.look(ref))
+
+    def test_gh_gets_its_own_sign_in_and_nothing_else(self):
+        done = types.SimpleNamespace(returncode=0, stdout="{}", stderr="")
+        seen = {"SOME_API_KEY": "sk-123", "HINDSIGHT_API_KEY": "k", "GH_TOKEN": "t", "https_proxy": "http://p", "GH_CONFIG_DIR": "/old"}
+        with mock.patch.dict(os.environ, seen), mock.patch("afterthought_core.github.installed", lambda: True), \
+                mock.patch("subprocess.run", return_value=done) as run:
+            github._run(["api", "user"], "/mine")
+            env = run.call_args.kwargs["env"]
+            github._run(["api", "user"], "")
+        self.assertEqual((env["GH_TOKEN"], env["https_proxy"], env["GH_CONFIG_DIR"], env["GH_PROMPT_DISABLED"]), ("t", "http://p", "/mine", "1"))
+        self.assertEqual({"SOME_API_KEY", "HINDSIGHT_API_KEY"} & set(env), set())
+        self.assertEqual(run.call_args.kwargs["env"]["GH_CONFIG_DIR"], "/old")
 
 
 if __name__ == "__main__":

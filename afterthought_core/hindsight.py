@@ -87,6 +87,7 @@ class Hindsight:
     profile: str = ""  # Hindsight's own profile, embedded mode only
     error: str = ""  # why the last long question got no answer
     name: str = ""  # the other Hermes profile this memory belongs to
+    key_in_file: bool = False  # the only key stands in the memory plugin's file, where it is left alone
 
     @property
     def ref(self) -> str:
@@ -133,17 +134,18 @@ class Hindsight:
         # The same order the memory plugin goes by.
         mode = str(raw.get("mode") or secret("HINDSIGHT_MODE"))
         named = str(raw.get("api_url") or secret("HINDSIGHT_API_URL"))
-        key = str(raw.get("apiKey") or raw.get("api_key") or secret("HINDSIGHT_API_KEY"))
+        key = secret("HINDSIGHT_API_KEY")  # never the one in the file: it belongs to the memory plugin
         if not (raw or mode or named or key or url):
             return None
         bank = (
             bank or _bank_from(str(raw.get("bank_id_template") or ""), profile) or secret("HINDSIGHT_BANK_ID")
             or str(raw.get("bank_id") or "") or "hermes"
         )
+        in_file = not key and bool(raw.get("apiKey") or raw.get("api_key"))
         if mode in EMBEDDED and not url:
-            return cls("", bank, key, str(raw.get("profile") or "hermes"))
+            return cls("", bank, key, str(raw.get("profile") or "hermes"), key_in_file=in_file)
         url = url or named or (LOCAL_URL if mode == "local_external" else CLOUD_URL)
-        return cls(url.rstrip("/"), bank, key)
+        return cls(url.rstrip("/"), bank, key, key_in_file=in_file)
 
     def same_as(self, other: "Hindsight") -> bool:
         return (self.url, self.profile, self.bank) == (other.url, other.profile, other.bank)
@@ -184,7 +186,8 @@ class Hindsight:
             self.url = self.url or url
             total = self._call("GET", "/memories/list?limit=1", timeout=10).get("total")
         except Refused as exc:
-            hint = {401: "check HINDSIGHT_API_KEY", 403: "check HINDSIGHT_API_KEY", 404: "there is no such bank"}.get(exc.code, "")
+            check = "set HINDSIGHT_API_KEY, the key in hindsight/config.json is not read" if self.key_in_file else "check HINDSIGHT_API_KEY"
+            hint = {401: check, 403: check, 404: "there is no such bank"}.get(exc.code, "")
             return f"Hindsight: {where}. It refuses: HTTP {exc.code}{f', {hint}' if hint else ''}. Runs go on without it."
         except (OSError, ValueError) as exc:
             return f"Hindsight: {where}. No answer: {exc}. Runs go on without it."

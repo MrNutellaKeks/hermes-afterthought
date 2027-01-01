@@ -61,4 +61,4 @@ A sleeping phone gets up to 40 seconds to answer. If it does not, that day goes 
 
 ## How well tested is this?
 
-It is new in 0.3. Reading was tested with one real Google account, and a whole run with made-up mail. It has not been in daily use yet.
+Gmail and Google Calendar have been in daily use on my installation since 24 December 2026, with one Google account. The calendar and reminders on the phone have not been in daily use yet.

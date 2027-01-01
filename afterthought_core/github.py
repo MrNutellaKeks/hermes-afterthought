@@ -16,6 +16,12 @@ COMMENTS, COMMENT_CHARS = 4, 800
 TROUBLE = (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired)
 RUNNING = "checks running"
 JOB = re.compile(r"/actions/runs/\d+/job/(\d+)")
+# What gh may see of the environment: its own sign-in and the way to the network, none of Hermes' keys.
+PASS_ON = (
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "PROGRAMFILES", "PROGRAMDATA", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
+    "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+)
 FAILED = ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE")
 
 ROLLUP = "commits(last:1){nodes{commit{statusCheckRollup{state contexts(first:50){nodes{...on CheckRun{name conclusion} ...on StatusContext{context state}}}}}}}"
@@ -38,7 +44,7 @@ def installed() -> bool:
 def _run(args: list[str], config_dir: str) -> str:
     if not installed():
         raise RuntimeError("the gh command is not installed here")
-    env = dict(os.environ, GH_PROMPT_DISABLED="1", NO_COLOR="1")
+    env = {k: v for k, v in os.environ.items() if k.upper() in PASS_ON} | {"GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"}
     if config_dir:
         env["GH_CONFIG_DIR"] = config_dir
     done = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40, env=env, check=False)

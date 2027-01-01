@@ -4,10 +4,10 @@ No dependencies beyond Hermes and the standard library.
 
 ```bash
 python -m unittest discover -s tests
-hermes plugins validate .
+hermes plugins validate . --install-deps
 ```
 
-The tests never touch the machine they run on: they use a temporary home, a stand-in for `gwscli`, a stand-in for `gh`, and a small fake Hindsight server.
+CI runs the tests on Python 3.11 and 3.14. They never touch the machine they run on: they use a temporary home, a stand-in for `gwscli`, a stand-in for `gh`, and a small fake Hindsight server.
 
 ## Where things are
 
@@ -43,7 +43,14 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 
 ## Adding a setting
 
-Add it to `Settings` in `settings.py`, to `config_schema` in `plugin.yaml` in the same order, and to [settings.md](settings.md). A test fails while one of the three is missing or shows another default or range.
+Add it to `Settings` in `settings.py`, to `config_schema` in `plugin.yaml` in the same order, and to [settings.md](settings.md). A test fails while one of the three is missing or shows another default or range. Add a line to the [changelog](../CHANGELOG.md) too.
+
+## Hermes' Python SDK
+
+The plugin still uses `register(ctx)`. From 31 January 2027 the Hermes plugin catalog only takes plugins that use `hermes_sdk`. Most of what is needed here exists there. Two things are missing so far:
+
+- a cron job with a script in front of the model, which is what makes the checks every 30 minutes free, and a job without a model, which sends the notes. `services.cron.create` offers neither
+- the chats and secrets of other profiles, for `extra_profiles`
 
 ## Trying a whole run
 

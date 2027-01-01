@@ -1,13 +1,23 @@
 name: afterthought
-version: 0.8.0
+version: 0.8.1
 manifest_version: 2
 api_version: 1
-description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and prepares the work, and writes to you first only when a note passes its checks. Carries nothing out by itself."
+description: "Your assistant keeps thinking after a chat has ended. Follows up on what is still open, does the work ahead as a draft, and writes to you first when it is worth it. Every note is compared with its source, and nothing is carried out before your yes."
 author: MrNutellaKeks
 license: MIT
 homepage: https://github.com/MrNutellaKeks/hermes-afterthought
 requires_hermes: ">=1.0.0"
 tags: [proactive, memory, hindsight, automation]
+optional_env:
+  - name: HINDSIGHT_API_KEY
+    description: "Key of your Hindsight server, the one the memory plugin uses. Only if the server asks for one."
+    password: true
+  - name: HINDSIGHT_API_URL
+    description: "Address of your Hindsight server. Only if the memory plugin has it here and not in its file."
+  - name: HINDSIGHT_BANK_ID
+    description: "Your Hindsight bank. Only if the memory plugin has it here and not in its file."
+  - name: HINDSIGHT_MODE
+    description: "How the memory plugin reaches Hindsight. Only if it is set here and not in its file."
 provides_tools:
   - afterthought_begin
   - afterthought_memory
