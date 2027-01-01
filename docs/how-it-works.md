@@ -11,7 +11,8 @@ every 30 min   anything new, due, or time for an idea?     no model, no cost
       ▼
    checks      backed by a source this run really opened?
       │        already said, reworded, muted, turned down before?
-      │        does that source really say so?               one small call
+      │        does that source really say so? does the note keep to your rules?
+      │                                                       one small call
       ▼
 every 10 min   quiet hours, daily limit, gap, are you mid-chat?
       │        have you talked since? then a run reviews the note first
@@ -28,6 +29,8 @@ All numbers on this page are defaults. Each of them is a [setting](settings.md),
 | **Run** | one time the model works. Everything around it is plain code |
 | **Thread** | one thing that keeps moving after a chat has ended: a promise, a postponed decision, a pull request, a date |
 | **Note** | a message to you. It is offered by a run, checked, and sent later |
+| **Draft** | work a run has done ahead. It goes out with a note and waits for your yes |
+| **Rule** | something you have laid down for every note |
 | **Source** | what a note is based on: a chat, a page, a mail, an issue, your memory. It stands below every note |
 
 ## 1. A script checks whether there is anything to do
@@ -108,6 +111,20 @@ It starts from what Hindsight knows about you, the titles of your chats from the
 
 It collects about five candidates, drops what you already have or turned down, and researches the best one or two. It often ends without an idea.
 
+### Drafts
+
+A note that ends with "I could write that for you" costs you an answer and a wait. So a run has to say for each note whether the work comes down to a text, such as a config, commands, a reply, a list or a comparison. If it does, it writes that text first. If not, it gives the reason, which is kept with the note.
+
+A draft has three parts:
+
+- the finished work
+- one sentence on what will be done if you agree. It stands in the note after 👍, and your yes covers that and nothing else
+- what the run could not see or what you have to decide, marked with ❓
+
+The note arrives with the draft as a text file. When you say yes, your assistant gets the draft and is told to look at the real state first, settle what is marked with ❓, and ask again before anything that deletes, costs money or reaches others unless the sentence names it. It works with its normal tools and the approvals you have set. You can also just ask to see the draft, or edit the file: the assistant reads it when you agree.
+
+Drafts lie in `~/.hermes/plugin-data/afterthought/drafts/` and are deleted after 30 days. Passwords and keys do not get into one: the run has to put a placeholder there. After reading mail, links that no search and none of your chats had are taken out of a draft, and your assistant is told that strangers may have had a hand in it.
+
 ### What it can look up
 
 | | |
@@ -130,15 +147,34 @@ The model only offers a note. Plain code refuses it when
 - three notes are already waiting
 - it is a second reminder on the same thread, or more than one reminder that day
 - it is an idea that an earlier run dropped, unless this run says what has changed since
+- it is called `prepared` but has no draft
 - it names a weekday that does not belong to its date, like "Friday, 26 December 2026", which is a Saturday
 
 That proves a source was read, not that the note got it right. On its second day it presented a tool as new that had been out for months. So a note that passes goes to a second, small model call. It sees only the note, the source and a few passages of what else was read, and answers three questions: what does the note present as new, which date do the texts give for that, and which statement do they not support?
 
 A long source is cut for this check. Code makes sure that the passages with the dates and times of the note are in it, whatever way they are written there: "3 pm" is found as "15:00" or "15 Uhr". In a test with made-up mail, a right departure time from the middle of a long text was held back five times out of five without this, and never with it. Names of days and months are understood in English and German, dates like 2026-12-26 and 26.12. in every language.
 
-Code draws the conclusion: no date, or one older than 30 days, and the note is held back. The run gets the reason and may correct the note. After three failed notes a run sends no more.
+Code draws the conclusion: no date, or one older than 30 days, and the note is held back. The run gets the reason and may correct the note. After three failed notes a run sends no more. The draft that goes with a note has three tries of its own.
 
 In a test with five real notes and three written for it, three tries each, it was right 24 out of 24 times, and it caught the note from day two every time. That is a small test on one model, and I tuned the questions on these same notes. It cannot catch what the source itself gets wrong, and it does not judge what a note says about you. If the check itself cannot run, the note goes out unchecked and `/afterthought` says so.
+
+A draft goes through the same call, with one more question: does it present a name, an address, a number or a setting as known that nothing in the texts shows? The model only sees passages of long texts, so it quotes the spot, and code looks for it in everything the run has read. If it is nowhere, the run has to correct it, or list it as open. In a test with seven drafts, three tries each, all twelve with something made up or wrong were caught, and none of the nine good ones was sent back. A figure that is only slightly twisted can slip through, so read a draft before you agree.
+
+### Your rules
+
+Say it in any chat: "concerts only within 100 km", "no ideas that cost money", "nothing about work on weekends". Your assistant keeps it with its tool `afterthought_rule`. `/afterthought rules` lists them, `/afterthought unrule 2` takes one back.
+
+Assistants sometimes put such a sentence into their general memory instead. So a run also looks for rules in the chats it reads. It has to quote you, code checks that you wrote those words, and the list shows the quote. A rule you took back is not learned from the same words again.
+
+- Every run sees the rules before it starts to look for something.
+- The call that checks a note also names the rules it goes against, and code holds the note back. `/afterthought why` shows which rule it was.
+- A rule for some weekdays does not hold a note back. It makes it wait until those days are over.
+- Notes that are waiting when you add a rule are checked against it too.
+- What you asked it to watch, or put off with `later`, is not measured by your rules. Neither is a note that code writes because no model can run.
+
+A rule can only hold a note back. No limit, no quiet hour and no permission is ever read from one, so a rule like "you may write at night" does nothing.
+
+In a test with three rules and seven notes, every note that clearly broke a rule was held back, and none that had nothing to do with them, in six tries each. A place just inside or outside a distance is a guess of the model.
 
 ### Kinds of notes
 
@@ -148,7 +184,7 @@ They are sent in this order when several wait:
 |---|---|
 | `heads_up` | a date or a change you must know about |
 | `answer` | a question of yours that stayed open |
-| `prepared` | a step that is ready for your yes |
+| `prepared` | work that lies ready in a [draft](#drafts) and waits for your yes |
 | `follow_up` | news on something running |
 | `reminder` | something that waits for you alone and has been lying for three days or longer. Once per thread, one a day |
 | `idea` | something new for you |
@@ -161,7 +197,7 @@ Five notes in a row without a reaction lower the limit to one a day.
 
 ## Your reaction
 
-Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction: `used`, `known`, `outdated`, `stop` or `later`. Later runs see them.
+Answer a note as you would answer a person. The assistant has the note in its context, helps you with it, and records your reaction: `used`, `known`, `outdated`, `no`, `stop` or `later`. Later runs see them. `no` turns down this one note, `stop` the whole topic.
 
 `later` brings the note back after three days, or when you said. A run first looks whether it still holds. If the matter has settled itself, it stays quiet.
 

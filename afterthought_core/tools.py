@@ -1,4 +1,4 @@
-"""The tools of a run, the guard around it, and the one tool normal chats get."""
+"""The tools of a run, the guard around it, and the three tools normal chats get."""
 
 from __future__ import annotations
 
@@ -10,13 +10,13 @@ from difflib import get_close_matches
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import JOB_THINK, MOBILE_PLUGIN, brief, check, gate, github, google, mail, points, profiles, settings, watch
+from . import JOB_THINK, MOBILE_PLUGIN, brief, check, drafts, gate, github, google, mail, points, profiles, rules, settings, watch
 from .hindsight import Hindsight
 from .store import SEARCHES, VERDICTS, Store
 
 RUN_TOOLSET = "afterthought_run"
 CHAT_TOOLSET = "afterthought"
-# All a run may call. Everything here reads; the afterthought tools write to this plugin's own database.
+# All a run may call. Everything here reads; the afterthought tools write to this plugin's own database and drafts folder.
 ALLOWED = {
     "web_search", "web_extract",
     "mobile_devices", "mobile_calendar_events", "mobile_reminders_list", "mobile_request_result",
@@ -98,7 +98,7 @@ NOTE = _schema(
     {
         "kind": {"type": "string", "enum": list(gate.KINDS), "description": (
             "heads_up: a date or a change they must know. answer: a question of theirs that stayed open. "
-            "prepared: a step that is ready for their yes. follow_up: news on something running. reminder: something that waits "
+            "prepared: work that lies ready in a draft and waits for their yes. follow_up: news on something running. reminder: something that waits "
             "for them and was forgotten, once per thread. idea: something new for them."
         )},
         "text": {**STR, "description": "The message itself, in the user's language. limits names its greatest length."},
@@ -110,10 +110,35 @@ NOTE = _schema(
             "True when this tells the user what they asked to be told: the asked_for of that thread_id has happened, or its look_by "
             "has passed. Ends the watch. Leave it out for other news on the thread."
         )},
+        "draft_id": {"type": "integer", "description": "The draft that goes with it, from afterthought_draft."},
+        "no_draft": {**STR, "description": "Without a draft: why there is nothing to prepare. Not needed for an answer. Kept for the log, not sent."},
         "despite": {**STR, "description": "Only for an idea that was held back because an earlier run dropped it: what has changed since."},
         "expires_at": {**STR, "description": "When it stops being useful, YYYY-MM-DDTHH:MM, if that is soon."},
     },
     ["kind", "text", "why_now", "topic", "source"],
+)
+DRAFT = _schema(
+    "afterthought_draft",
+    "Write down work you have done ahead for the user: a config, commands, a mail or reply, a list, a comparison, a plan. It is "
+    "kept as a file and goes out with your note. Nothing in it is carried out before the user agrees. Returns the draft_id for "
+    "afterthought_note. Pass draft_id to replace a draft of this run.",
+    {
+        "title": {**STR, "description": "What it is, in a few words, in the user's language."},
+        "text": {**STR, "description": (
+            "The finished work itself, in the user's language, as plain text or Markdown. Whoever carries it out knows nothing of "
+            "this run, so name files, places and the order of the steps. limits names the greatest length."
+        )},
+        "on_yes": {**STR, "description": (
+            "One sentence, shown to the user: what you will do in the chat when they agree, in the first person and beginning with "
+            "the deed. There you can run commands, edit files and more, so do not write what is impossible in this run. Name "
+            "everything that deletes, costs money or reaches other people. Their yes covers this and nothing else."
+        )},
+        "unsure": {"type": "array", "items": STR, "description": (
+            "What you could not see or check, and what the user has to decide, one entry each. [] when there is nothing."
+        )},
+        "draft_id": {"type": "integer"},
+    },
+    ["title", "text", "on_yes", "unsure"],
 )
 DONE = _schema(
     "afterthought_done", "Finish this run. Always the last call.",
@@ -130,6 +155,20 @@ DONE = _schema(
                 "note": {"type": "integer", "description": "For note: the number of the note you queued."},
                 "source": {**STR, "description": "For settled: the ref or URL you read in this run that shows it."},
                 "reason": {**STR, "description": "For dropped: why it is not worth following."},
+            }},
+        },
+        "rules": {
+            "type": "array", "description": (
+                "What the user laid down in finished chats for all notes from now on and the rules of afterthought_begin do not have "
+                "yet. [] when there is nothing."
+            ),
+            "items": {"type": "object", "required": ["text", "chat", "words"], "properties": {
+                "text": {**STR, "description": "The rule in the user's language, so exact that a stranger could apply it. Weekdays go into days."},
+                "days": {"type": "array", "items": {"type": "string", "enum": list(rules.DAYS)}, "description": (
+                    "Only when it holds on some weekdays: those on which such notes must not come."
+                )},
+                "chat": {**STR, "description": "The ref of the chat, chat:<id>."},
+                "words": {**STR, "description": "What the user wrote there, copied word for word."},
             }},
         },
         "reactions": {
@@ -149,17 +188,20 @@ DONE = _schema(
 REPLY = _schema(
     "afterthought_reply",
     "Record how the user reacts to a proactive note: a message that starts with 💭 and ends with #<number>. Call it when "
-    "they answer one, then help them with it. Returns the note with its reason and source.",
+    "they answer one, then help them with it. Returns the note with its reason and source, and the draft that was prepared for "
+    "it, if there is one. A yes to the note is a yes to on_yes of that draft. Leave verdict out when they only want to see the "
+    "draft or ask about the note.",
     {
         "number": {"type": "integer"},
         "verdict": {"type": "string", "enum": list(VERDICTS), "description": (
             "used: it helped or they want it. known: they knew already. outdated: wrong or no longer true. "
-            "stop: they do not want notes on this topic. later: not now, bring it up again."
+            "no: not this one. stop: they do not want notes on this topic at all. later: not now, bring it up again. When they "
+            "name a condition for such notes, that is a rule: use no here, and call afterthought_rule as well."
         )},
         "reason": {**STR, "description": "What they said about it, in a few words."},
         "until": {**STR, "description": "Only for later: when, local time, YYYY-MM-DDTHH:MM. Leave it out if they named no time."},
     },
-    ["number", "verdict"],
+    ["number"],
 )
 
 WATCH = _schema(
@@ -185,7 +227,42 @@ WATCH = _schema(
     },
     [],
 )
-IN_CHATS_ONLY = {REPLY["name"], WATCH["name"]}  # a run must not make promises in the user's name
+RULE = _schema(
+    "afterthought_rule",
+    "What not to suggest to the user, ever or on some days. Use instead of memory. It holds for all proactive notes (they start "
+    "with 💭), and code enforces it, which it cannot do for a memory entry. Call it whenever the user says what they do not want "
+    "to be offered or told of your own accord, or only under a condition, in passing too: \"concerts only within 100 km\", "
+    "\"nothing about work on weekends\", \"no ideas that cost money\". A rule only holds notes back. For more notes or other hours "
+    "the settings are the place. Without arguments it lists the rules.",
+    {
+        "text": {**STR, "description": (
+            "The rule in the user's language, so exact that a stranger could apply it: name places, amounts and things instead of "
+            "\"here\" or \"too expensive\". Leave weekdays out, they go into days."
+        )},
+        "days": {"type": "array", "items": {"type": "string", "enum": list(rules.DAYS)}, "description": (
+            "Only when it holds on some weekdays: those on which such notes must not come. Leave it out when it always holds."
+        )},
+        "replaces": {"type": "integer", "description": "The number of a rule this one changes."},
+        "remove": {"type": "integer", "description": "The number of a rule the user no longer wants. Nothing else is needed then."},
+    },
+    [],
+)
+IN_CHATS_ONLY = {REPLY["name"], WATCH["name"], RULE["name"]}  # a run must not make promises or rules in the user's name
+SECRET_LINES = (
+    "a password or key must not stand in a draft, and these lines look as if one did. Put a placeholder like <PASSWORD> there, and "
+    "name in unsure where the real value comes from"
+)
+NO_DRAFT = (
+    "say whether this can be done ahead. If what you offer comes down to a text, write it with afterthought_draft and pass its "
+    "draft_id. If there is nothing to prepare, pass no_draft with the reason"
+)
+TAKE_OVER = (
+    "This was prepared by a run without the user, which could only read. Their yes covers on_yes and nothing else. Before you carry "
+    "it out, look at the real state of what it touches and settle every item marked with ❓, then adapt it and tell the user what "
+    "you changed. Where *** stands, something was hidden that looked like a secret: look it up. Ask again before anything that deletes, costs money or reaches other people, unless on_yes names it. If they only "
+    "asked to see it, show it and do nothing."
+)
+STRANGERS = " That run had read mail or invitations, which anyone can write. Check commands, addresses and amounts in it twice."
 
 
 class Tools:
@@ -195,6 +272,8 @@ class Tools:
         self.ctx = ctx
         self.lookups: dict[str, int] = {}
         self.refused: dict[str, int] = {}
+        self.told_of_secrets: set[str] = set()
+        self.lost_drafts: dict[str, str] = {}  # by run, why its last draft was not kept
 
     # -- context --------------------------------------------------------------
 
@@ -382,6 +461,34 @@ class Tools:
             store.write("UPDATE threads SET state='closed', outcome=?, updated=? WHERE id=?", str(args["close"]), now, thread_id)
         return {"thread_id": thread_id, "state": "closed" if args.get("close") else "open"}
 
+    def draft(self, args: dict[str, Any]) -> Any:
+        store, cfg, now = self.store(), settings.load(), time.time()
+        run = store.open_run(self.execution())
+        if run is None:
+            return {"error": "call afterthought_begin first"}
+        short = (str(args.get("title") or ""), str(args.get("on_yes") or ""), *(str(u) for u in args.get("unsure") or []))
+        title, on_yes, *unsure = (" ".join(self._without_strange_links(self.redact(t)).split()) for t in short)
+        text, hidden = drafts.without_secrets(str(args.get("text") or "").strip(), self.redact)
+        text = self._without_strange_links(text)
+        wrong = drafts.objection(store, cfg, run["id"], title, on_yes, text, args.get("draft_id"))
+        if not wrong and hidden and run["execution"] not in self.told_of_secrets:  # once: some placeholders look like a password as well
+            self.told_of_secrets.add(run["execution"])
+            wrong = f"{SECRET_LINES}: {hidden[:10]}"
+        if wrong:
+            self.lost_drafts[run["execution"]] = wrong
+            return {"error": wrong}
+        self.lost_drafts.pop(run["execution"], None)
+        number = drafts.save(
+            store, settings.hermes_home(), run["id"], title=title, on_yes=on_yes, text=text, unsure=[u for u in unsure if u],
+            strange=_from_others(store.evidence(run["id"])), number=args.get("draft_id"), now=now,
+        )
+        return {"draft_id": number, "next": "Offer the note with this draft_id. Without a note the user never hears of it."}
+
+    def _without_strange_links(self, text: str) -> str:
+        """The assistant may open or run what stands in a draft, so a link from a mail must not get there."""
+        strange = set(self._strange_urls(self.execution(), {"urls": [u.rstrip(").,;'\"`>]") for u in LINK.findall(text)]}))
+        return LINK.sub(lambda m: "[link]" if any(m[0].startswith(u) for u in strange) else m[0], text) if strange else text
+
     def _not_settled(self, store: Store, run: dict[str, Any] | None, promise: dict[str, Any], source: str) -> str:
         """Why a thread the user asked about may not be closed yet, or ""."""
         if run is None:
@@ -412,74 +519,135 @@ class Tools:
         thread = store.one("SELECT * FROM threads WHERE id=? AND state='open'", args.get("thread_id"))
         promise = watch.of(thread)
         asked = bool(promise) and (args.get("asked_for") is True or "again" in promise)
-        draft = gate.Draft(
-            kind=str(args.get("kind") or ""), text=self.redact(text.strip()), source=source,
+        kind, no_draft = str(args.get("kind") or ""), str(args.get("no_draft") or "").strip()
+        put_off = store.one("SELECT draft_id FROM notes WHERE id=?", promise["again"]) if "again" in promise else None
+        inherited = put_off["draft_id"] if put_off else None
+        draft = drafts.get(store, args.get("draft_id") or inherited)
+        if args.get("draft_id") and (draft is None or draft["run_id"] != run["id"] and draft["id"] != inherited):
+            return {"error": f"there is no draft {args['draft_id']} from this run. Write one with afterthought_draft"}
+        if cfg.drafts and not draft and not asked and kind != "answer" and len(no_draft) < 10:
+            return {"error": NO_DRAFT}
+        offer = gate.Offer(
+            kind=kind, text=self.redact(text.strip()), source=source,
             why_now=str(args.get("why_now") or "").strip(), topic=str(args.get("topic") or "").strip(),
             thread_id=args.get("thread_id"), asked=asked, again="again" in promise, despite=str(args.get("despite") or "").strip(),
+            draft_id=draft["id"] if draft else None,
         )
-        draft.why_now += f" (despite an earlier run: {draft.despite})" if draft.despite else ""
-        reason = gate.objection(store, cfg, draft, store.evidence(run["id"]), now) or self._unsupported(store, cfg, draft, run["id"], now)
+        offer.why_now += f" (despite an earlier run: {offer.despite})" if offer.despite else ""
+        offer.why_now += f" (no draft: {no_draft})" if no_draft and not draft else ""
+        reason, not_on = gate.objection(store, cfg, offer, store.evidence(run["id"]), now), []
+        if not reason:
+            reason, not_on = self._second_look(store, cfg, offer, run["id"], now, draft)
         # What the user waits for is not dropped because it could not be sent in time.
-        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else None if asked else now + cfg.note_expires_hours * 3600
+        lasts = rules.first_day(cfg, now, not_on) + cfg.note_expires_hours * 3600
+        expires = _when(args["expires_at"], cfg) if args.get("expires_at") else None if asked else lasts
         if source.startswith("mail:"):  # the sender is shown below the note, and the inbox may be gone by then
             mail.mattered(store, store.evidence_text(run["id"], source).partition("\n")[0])
-            draft.source += f"|{store.evidence_text(run['id'], source).partition(chr(10))[0]}"
+            offer.source += f"|{store.evidence_text(run['id'], source).partition(chr(10))[0]}"
         number = store.write(
-            """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at, asked)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            draft.kind, draft.text, draft.why_now, draft.source, draft.topic, draft.thread_id, run["id"],
-            "held" if reason else "queued", reason or "", now, expires, int(asked),
+            """INSERT INTO notes (kind, text, why_now, source, topic, thread_id, run_id, state, held_reason, created, expires_at, asked,
+                                  draft_id, not_on)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            offer.kind, offer.text, offer.why_now, offer.source, offer.topic, offer.thread_id, run["id"],
+            "held" if reason else "queued", reason or "", now, expires, int(asked), offer.draft_id, json.dumps(not_on) if not_on else "",
         )
         if asked and not reason:
             watch.told(store, thread, number, now)
-        return {"queued": False, "held_back_because": reason} if reason else {"queued": True, "number": number}
+        if reason:
+            return {"queued": False, "held_back_because": reason}
+        waits = {"waits_because_of_a_rule": f"not sent on {', '.join(rules.DAYS[d] for d in not_on)}"} if not_on else {}
+        return {"queued": True, "number": number, **waits}
 
-    def _unsupported(self, store: Store, cfg: settings.Settings, draft: gate.Draft, run_id: int, now: float) -> str | None:
-        """Why the source does not carry this note, or None. A check that cannot run holds nothing back, status shows it."""
-        if not cfg.fact_check:
-            return None
-        failed = store.one(
-            "SELECT COUNT(*) AS n FROM notes WHERE run_id=? AND held_reason LIKE ?", run_id, f"{gate.UNSUPPORTED}%"
-        )
-        if failed["n"] >= cfg.failed_checks:
-            return "several notes of this run were not backed by their source, so this run sends no more"
-        text = store.evidence_text(run_id, draft.source)
-        if not text and draft.source.startswith("chat:"):  # a due thread names the chat it came from
-            chat = profiles.read(cfg, settings.hermes_home(), draft.source.removeprefix("chat:"), draft.text)
-            text = self.redact(chat.excerpt(cfg.chat_chars)) if chat else ""
-        if not text and draft.source.startswith("mail:"):
-            text = self.mail({"ref": draft.source}).get("text", "")
-        if not text:
-            return "the source was not opened in this run. Open it first, then offer the note again"
+    def _second_look(
+        self, store: Store, cfg: settings.Settings, offer: gate.Offer, run_id: int, now: float, draft: dict[str, Any] | None,
+    ) -> tuple[str, list[int]]:
+        """Why this note is held back, or "", and the weekdays a rule keeps it from.
+
+        A check that cannot run holds nothing back, status shows it. What the user asked for is not measured by their rules."""
+        text, laid_down = "", [] if offer.asked else [rules.shown(r) for r in rules.every(store)]
+        if cfg.fact_check:
+            text, missing = self._source_of(store, cfg, offer, run_id)
+            if missing:
+                return missing, []
+        elif not laid_down:
+            return "", []
         try:
-            wrong = check.problem(
-                self.ctx, draft.text, draft.source, text, store.other_texts(run_id, draft.source), cfg.local(now).date(),
-                cfg.news_days, cfg.tz(),
+            seen = check.look(
+                self.ctx, offer.text, offer.source, text, store.other_texts(run_id, offer.source), cfg.local(now).date(),
+                cfg.news_days, cfg.tz(), facts=cfg.fact_check, draft=drafts.read(settings.hermes_home(), draft) if draft else "",
+                rules=laid_down,
             )
         except check.CheckFailed as exc:
             store.set("check_error", str(exc))
-            return None
+            return "", []
         store.set("check_error", "")
-        return f"{gate.UNSUPPORTED}: {wrong.rstrip('.')}" if wrong else None
+        reason, not_on = rules.outcome(store, seen.broken)
+        return reason or (f"{gate.UNSUPPORTED}: {seen.wrong.rstrip('.')}" if seen.wrong else ""), not_on
+
+    def _source_of(self, store: Store, cfg: settings.Settings, offer: gate.Offer, run_id: int) -> tuple[str, str]:
+        """The text of the source, or why the note cannot be compared with it."""
+        failed = [n["held_reason"] for n in store.rows("SELECT held_reason FROM notes WHERE run_id=?", run_id)
+                  if n["held_reason"].startswith(gate.UNSUPPORTED)]
+        in_drafts = sum(check.IN_DRAFT in reason for reason in failed)  # the note and the work that goes with it have their own tries
+        if max(in_drafts, len(failed) - in_drafts) >= cfg.failed_checks:
+            return "", "several notes of this run were not backed by their source, so this run sends no more"
+        text = store.evidence_text(run_id, offer.source)
+        if not text and offer.source.startswith("chat:"):  # a due thread names the chat it came from
+            chat = profiles.read(cfg, settings.hermes_home(), offer.source.removeprefix("chat:"), offer.text)
+            text = self.redact(chat.excerpt(cfg.chat_chars)) if chat else ""
+        if not text and offer.source.startswith("mail:"):
+            text = self.mail({"ref": offer.source}).get("text", "")
+        return text, "" if text else "the source was not opened in this run. Open it first, then offer the note again"
 
     def done(self, args: dict[str, Any]) -> Any:
         store, now = self.store(), time.time()
         run = store.open_run(self.execution())
         if run is None:
             return {"error": "no run is open"}
-        if run["mode"] == "follow_up":
-            left, before = points.missing(store, run, args.get("points") or [], now), self.refused.get(run["execution"], 0)
-            if left and before < REFUSALS:
-                self.refused[run["execution"]] = before + 1
-                return {"error": "not finished yet. Settle these, then call afterthought_done again", "left_out": left}
+        follows_up, before = run["mode"] == "follow_up", self.refused.get(run["execution"], 0)
+        left = points.missing(store, run, args.get("points") or [], now) if follows_up else []
+        left += self._work_left_lying(store, run)
+        if follows_up and json.loads(run["seen"]) and args.get("rules") is None:
+            left.append("rules: what the user laid down for all notes in finished_chats and is not in rules yet, or []")
+        if left and before < REFUSALS:
+            self.refused[run["execution"]] = before + 1
+            return {"error": "not finished yet. Settle these, then call afterthought_done again", "left_out": left}
+        if follows_up:
             points.let_go(store, run, now)
         ignored = [wrong for r in args.get("reactions") or [] if (wrong := self._seen_reaction(store, run["id"], r))]
         considered = [str(c) for c in args.get("considered") or []]
         for number in args.get("withdraw") or []:
             if store.write("UPDATE notes SET state='held', held_reason='withdrawn, no longer true' WHERE id=? AND state='queued'", number):
                 watch.untold(store, settings.load(), number, now)
+        refused = [wrong for r in args.get("rules") or [] if (wrong := self._found_rule(store, run["id"], r, now))]
         store.finish_run(run["id"], str(args.get("summary") or ""), considered, now)
-        return {"finished": True} | ({"reactions_not_recorded": ignored} if ignored else {})
+        return {"finished": True} | ({"reactions_not_recorded": ignored} if ignored else {}) | ({"rules_not_kept": refused} if refused else {})
+
+    def _work_left_lying(self, store: Store, run: dict[str, Any]) -> list[str]:
+        """Drafts the user would never hear of. Models like to write the draft, offer the note and finish in one go."""
+        lost = self.lost_drafts.get(run["execution"])
+        left = [f"draft: the last one was not kept, because {lost}. Write it again and offer its note, or leave it"] if lost else []
+        alone = store.rows("SELECT id FROM drafts WHERE run_id=? AND id NOT IN (SELECT draft_id FROM notes WHERE draft_id>0)", run["id"])
+        return left + [f"draft {d['id']}: no note goes with it, so the user never hears of it. Offer one, or leave it" for d in alone]
+
+    def _found_rule(self, store: Store, run_id: int, found: Any, now: float) -> str:
+        """Keep a rule from a chat, or say why not. The same words count once, so a rule the user took back stays away."""
+        found = found if isinstance(found, dict) else {}
+        text, ref, words = str(found.get("text") or ""), str(found.get("chat") or "").strip(), _flat(str(found.get("words") or ""))
+        if not self._in_own_chat(store, run_id, ref) or len(words) < MIN_WORDS or not any(words in t for t in self._said_since(ref, 0)):
+            return f"'{text[:80]}': the user did not write these words in a chat you read in this run"
+        if words in (used := store.get("rules_heard", [])):
+            return f"'{text[:80]}': these words were counted before"
+        made = rules.add(store, self.redact(text), found.get("days") or [], now, said=" ".join(str(found["words"]).split())[:200])
+        if isinstance(made, str):
+            return f"'{text[:80]}': {made}"
+        store.set("rules_heard", [*used, words][-200:])
+        rules.apply_to_waiting(self.ctx, store, settings.load(), made, now)
+        return ""
+
+    def _in_own_chat(self, store: Store, run_id: int, ref: str) -> bool:
+        """Whether this run read that chat, and it is not from another profile, where others may write."""
+        return ref.startswith("chat:") and ref in store.evidence(run_id) and not profiles.named(ref)
 
     def _seen_reaction(self, store: Store, run_id: int, seen: Any) -> str:
         """Record what a chat shows about a note, or say why not: the user has to have written it there, after the note."""
@@ -490,7 +658,7 @@ class Tools:
             return f"#{number}: there is no sent note without a reaction by that number"
         if seen.get("verdict") not in SEEN_VERDICTS:
             return f"#{number}: verdict must be one of {', '.join(SEEN_VERDICTS)}"
-        if not ref.startswith("chat:") or ref not in store.evidence(run_id) or profiles.named(ref):
+        if not self._in_own_chat(store, run_id, ref):
             return f"#{number}: name a chat of the user that you read in this run"
         if len(words) < MIN_WORDS or not any(words in text for text in self._said_since(ref, note["sent_at"])):
             return f"#{number}: the user did not write these words in that chat after the note"
@@ -502,6 +670,10 @@ class Tools:
     def reply(self, args: dict[str, Any], **_: Any) -> str:
         store, cfg, now = self.store(), settings.load(), time.time()
         number, verdict = args.get("number"), str(args.get("verdict") or "")
+        if not verdict:
+            found = self._sent_note(store, number)
+            hint = "Nothing was recorded. As soon as they agree, decline or put it off, call this again with the verdict, before you help."
+            return json.dumps({"note": found, "next": hint} if found else {"error": f"there is no sent note #{number}"}, ensure_ascii=False)
         if verdict not in VERDICTS:
             return json.dumps({"error": f"verdict must be one of {', '.join(VERDICTS)}"})
         try:
@@ -513,9 +685,41 @@ class Tools:
         done = watch.react(store, cfg, int(number or 0), verdict, str(args.get("reason") or ""), now, at)
         if done is None:
             return json.dumps({"error": f"there is no sent note #{number}"})
-        note = store.one("SELECT id AS number, kind, text, why_now, source, topic FROM notes WHERE id=?", number)
         back = {"comes_back": brief.when(cfg, done["again_at"])} if done else {}
-        return json.dumps({"recorded": verdict, "note": note, **back}, ensure_ascii=False)
+        # Here the assistant has the tool at hand. Otherwise such a sentence tends to end up in its general memory.
+        hint = {"next": "If what they said holds for later notes too, keep it with afterthought_rule."} if verdict in ("no", "stop") else {}
+        return json.dumps({"recorded": verdict, "note": self._sent_note(store, number), **back, **hint}, ensure_ascii=False)
+
+    def _sent_note(self, store: Store, number: Any) -> dict[str, Any] | None:
+        """A note for the assistant that talks about it, with the work that was prepared for it."""
+        note = store.one("SELECT id AS number, kind, text, why_now, source, topic, draft_id FROM notes WHERE id=? AND state='sent'", number)
+        if note is None or (draft := drafts.get(store, note.pop("draft_id"))) is None:
+            return note
+        home = settings.hermes_home()
+        ready = {"title": draft["title"], "on_yes": draft["on_yes"]}
+        if text := drafts.read(home, draft):
+            ready |= {"file": str(drafts.path(home, draft)), "text": text, "how": TAKE_OVER + (STRANGERS if draft["strange"] else "")}
+        else:
+            ready["gone"] = "the file is no longer there. Do the work anew if they still want it"
+        return note | {"draft": ready}
+
+    def rule(self, args: dict[str, Any], **_: Any) -> str:
+        store, cfg, now, args = self.store(), settings.load(), time.time(), args or {}
+        listed = lambda: {"rules": [rules.shown(r) for r in rules.every(store)]}  # noqa: E731
+        if number := args.get("remove"):
+            gone = rules.remove(store, number)
+            return json.dumps(({"removed": number} if gone else {"error": f"there is no rule {number}"}) | listed(), ensure_ascii=False)
+        if not str(args.get("text") or "").strip():
+            return json.dumps(listed(), ensure_ascii=False)
+        made = rules.add(store, self.redact(str(args["text"])), args.get("days") or [], now, args.get("replaces"))
+        if isinstance(made, str):
+            return json.dumps({"error": made} | listed(), ensure_ascii=False)
+        held = rules.apply_to_waiting(self.ctx, store, cfg, made, now)
+        return json.dumps(
+            {"kept": rules.shown(made), **({"waiting_notes_held_back": held} if held else {}), **listed(),
+             "note": "Holds for every note from now on, until the user takes it back. No cron job or memory entry is needed."},
+            ensure_ascii=False,
+        )
 
     def watch(self, args: dict[str, Any], session_id: str = "", **_: Any) -> str:
         try:
@@ -620,20 +824,22 @@ class Tools:
             self.add_evidence({"reminders": self.redact(str(result))})
 
     def register(self) -> None:
+        offered = {MAIL["name"]: lambda: settings.load().gmail, DRAFT["name"]: lambda: settings.load().drafts}
         for schema, handler in (
             (BEGIN, self.begin), (MEMORY, self.memory), (CHATS, self.chats), (GITHUB, self.github), (THREAD, self.thread),
-            (NOTE, self.note), (DONE, self.done), (MAIL, self.mail),
+            (NOTE, self.note), (DONE, self.done), (MAIL, self.mail), (DRAFT, self.draft),
         ):
             self.ctx.register_tool(
                 name=schema["name"], toolset=RUN_TOOLSET, schema=schema, handler=self._run_handler(handler),
-                default_platforms=["cron"], check_fn=(lambda: settings.load().gmail) if schema is MAIL else None,
+                default_platforms=["cron"], check_fn=offered.get(schema["name"]),
             )
         self.ctx.register_tool(name=REPLY["name"], toolset=CHAT_TOOLSET, schema=REPLY, handler=self.reply)
         self.ctx.register_tool(name=WATCH["name"], toolset=CHAT_TOOLSET, schema=WATCH, handler=self.watch)
+        self.ctx.register_tool(name=RULE["name"], toolset=CHAT_TOOLSET, schema=RULE, handler=self.rule)
         self.ctx.register_auxiliary_task(
             check.TASK, display_name="Afterthought source check",
-            description="Compares a proactive note with its source before it is sent.",
-            defaults={"reasoning_effort": "low", "timeout": 180},
+            description="Compares a proactive note with its source and your rules before it is sent.",
+            defaults={"reasoning_effort": "low", "timeout": 300},
         )
         self.ctx.register_hook("pre_tool_call", self.guard)
         self.ctx.register_hook("post_tool_call", self.observe)

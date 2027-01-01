@@ -1,4 +1,4 @@
-"""Everything the plugin remembers: threads, notes, runs. One SQLite file in plugin-data."""
+"""Everything the plugin remembers: threads, notes, rules, runs. One SQLite file in plugin-data."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS notes (
   source TEXT NOT NULL DEFAULT '', topic TEXT NOT NULL DEFAULT '', thread_id INTEGER, run_id INTEGER,
   state TEXT NOT NULL, held_reason TEXT NOT NULL DEFAULT '', created REAL NOT NULL, expires_at REAL,
   sent_at REAL, verdict TEXT NOT NULL DEFAULT '', verdict_reason TEXT NOT NULL DEFAULT '', verdict_at REAL,
-  asked INTEGER NOT NULL DEFAULT 0);
+  asked INTEGER NOT NULL DEFAULT 0, draft_id INTEGER, not_on TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS runs (
   id INTEGER PRIMARY KEY, mode TEXT NOT NULL, execution TEXT NOT NULL DEFAULT '', started REAL NOT NULL, finished REAL,
   summary TEXT NOT NULL DEFAULT '', considered TEXT NOT NULL DEFAULT '[]', seen TEXT NOT NULL DEFAULT '{}');
@@ -29,14 +29,20 @@ CREATE TABLE IF NOT EXISTS points (
   id INTEGER PRIMARY KEY, ref TEXT NOT NULL, text TEXT NOT NULL, asked INTEGER NOT NULL DEFAULT 0,
   outcome TEXT NOT NULL DEFAULT '', thread_id INTEGER, reason TEXT NOT NULL DEFAULT '', run_id INTEGER,
   created REAL NOT NULL, decided REAL);
+CREATE TABLE IF NOT EXISTS drafts (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, on_yes TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', run_id INTEGER NOT NULL,
+  strange INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT NOT NULL, days TEXT NOT NULL DEFAULT '[]', said TEXT NOT NULL DEFAULT '',
+  created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS chats (session_id TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 
-VERDICTS = ("used", "known", "outdated", "stop", "later")
+VERDICTS = ("used", "known", "outdated", "no", "stop", "later")
 ADDED = (  # columns that came after a table was first released
     ("evidence", "text", "TEXT NOT NULL DEFAULT ''"), ("threads", "watch", "TEXT NOT NULL DEFAULT ''"),
-    ("notes", "asked", "INTEGER NOT NULL DEFAULT 0"),
+    ("notes", "asked", "INTEGER NOT NULL DEFAULT 0"), ("notes", "draft_id", "INTEGER"), ("notes", "not_on", "TEXT NOT NULL DEFAULT ''"),
 )
 EVIDENCE_CHARS = 60_000
 SEARCHES = "~searches"  # search results: a note may agree with them, but not name them as its source

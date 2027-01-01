@@ -8,7 +8,7 @@ import time
 from datetime import date
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, gate, google, jobs, profiles, settings, watch
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, drafts, gate, google, jobs, profiles, rules, settings, watch
 from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
@@ -22,7 +22,11 @@ HELP = """/afterthought             what it is doing
 /afterthought off [2h | 3d | today | 2026-12-28]   pause, for good or until then
 /afterthought on          resume
 /afterthought mute <topic> | unmute <topic>
-/afterthought <number> used | known | outdated | stop | later [3d | 2026-12-28]
+/afterthought rules       what holds for every note
+/afterthought rule <text> | unrule <number>
+/afterthought drafts      work it has prepared
+/afterthought draft <number>   show one
+/afterthought <number> used | known | outdated | no | stop | later [3d | 2026-12-28]
 /afterthought drop <thread>   stop keeping an eye on it
 /afterthought remove      delete its jobs"""
 
@@ -171,6 +175,8 @@ class Commands:
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
         if cfg.fact_check and store.get("check_error"):
             lines.append(f"The last source check did not work, so its note was not checked: {store.get('check_error')}")
+        if laid_down := rules.every(store):
+            lines.append(f"Rules: {len(laid_down)}, see /afterthought rules.")
         if store.get("muted"):
             lines.append(f"Muted: {', '.join(store.get('muted'))}")
         if store.get("schedules", [cfg.think_schedule, cfg.speak_schedule]) != [cfg.think_schedule, cfg.speak_schedule]:
@@ -245,6 +251,36 @@ class Commands:
         store.write("UPDATE threads SET state='closed', outcome='dropped by the user', updated=? WHERE id=?", time.time(), thread["id"])
         return f"Dropped: {thread['title']}"
 
+    def _do_rules(self, rest: list[str], here: str) -> str:
+        return "\n".join(map(rules.line, rules.every(self.store()))) or "No rules. Tell your assistant what you never want to hear, or: /afterthought rule <text>"
+
+    def _do_rule(self, rest: list[str], here: str) -> str:
+        store, now = self.store(), time.time()
+        if not rest:
+            return self._do_rules(rest, here)
+        made = rules.add(store, " ".join(rest), [], now)
+        if isinstance(made, str):
+            return f"Not kept: {made}."
+        held = rules.apply_to_waiting(self.ctx, store, settings.load(), made, now)
+        return f"Kept as rule {rules.line(made)}" + (f"\nHeld back because of it: {', '.join(f'#{n}' for n in held)}" if held else "")
+
+    def _do_unrule(self, rest: list[str], here: str) -> str:
+        gone = bool(rest) and rest[0].isdigit() and rules.remove(self.store(), int(rest[0]))
+        return f"Rule {rest[0]} is gone." if gone else "Which one? /afterthought rules shows the numbers."
+
+    def _do_drafts(self, rest: list[str], here: str) -> str:
+        store, cfg, lines = self.store(), settings.load(), []
+        for draft in store.rows("SELECT * FROM drafts WHERE file<>'' ORDER BY id DESC LIMIT 15"):
+            note = store.one("SELECT * FROM notes WHERE draft_id=? ORDER BY id DESC LIMIT 1", draft["id"])
+            state = f"#{note['id']} {note['verdict'] or note['state']}" if note else "no note"
+            lines.append(f"{draft['id']}. {draft['title']} ({cfg.local(draft['created']):%d.%m.}, {state})")
+        return "\n".join(lines) or "No drafts."
+
+    def _do_draft(self, rest: list[str], here: str) -> str:
+        draft = drafts.get(self.store(), rest[0]) if rest else None
+        text = drafts.read(settings.hermes_home(), draft) if draft else ""
+        return text or "Which one? /afterthought drafts shows the numbers."
+
     def _do_now(self, rest: list[str], here: str) -> str:
         store = self.store()
         store.set("force", "idea" if rest[:1] == ["idea"] else "follow_up")
@@ -302,7 +338,7 @@ class Commands:
     # -- terminal --------------------------------------------------------------
 
     def argparse(self, parser: Any) -> None:
-        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, drop <thread>, <note> <reaction>, remove")
+        parser.add_argument("words", nargs="*", help="setup <to>, status, why, threads, now [idea], google, settings, on, off, mute, rules, rule <text>, drafts, draft <number>, drop <thread>, <note> <reaction>, remove")
         parser.set_defaults(func=self.terminal)
 
     def terminal(self, args: Any) -> None:

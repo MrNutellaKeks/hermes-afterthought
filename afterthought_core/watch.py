@@ -124,8 +124,8 @@ def shown(store: Store, cfg: Settings, thread: dict[str, Any], when: Any) -> dic
     if not promise:
         return {}
     if promise.get("again"):
-        note = store.one("SELECT text FROM notes WHERE id=?", promise["again"]) or {"text": ""}
-        return {"asked_for": {"again": f"#{promise['again']}: {note['text']}"}}
+        note = store.one("SELECT text, draft_id FROM notes WHERE id=?", promise["again"]) or {"text": "", "draft_id": None}
+        return {"asked_for": {"again": f"#{promise['again']}: {note['text']}"} | ({"draft_id": note["draft_id"]} if note["draft_id"] else {})}
     return {"asked_for": {k: v for k, v in promise.items() if k in ("until", "then", "changed") and v} | {"look_by": when(cfg, promise["by"])}}
 
 

@@ -17,9 +17,9 @@ If you do not want your mail to reach that model, leave `gmail` off, or choose a
 
 ## What a run can do
 
-A run gets web search, page reading, a search over your earlier chats, read-only GitHub lookups, Hindsight recall, and mail, calendar and reminders if you connected them. Every other tool is blocked by a hook, including the tools of your MCP servers. It cannot write files, run commands or send anything except its note. It offers to do things, and you say yes in the chat.
+A run gets web search, page reading, a search over your earlier chats, read-only GitHub lookups, Hindsight recall, and mail, calendar and reminders if you connected them. Every other tool is blocked by a hook, including the tools of your MCP servers. It cannot run commands, change anything of yours or send anything except its note. The only files it writes are [drafts](how-it-works.md#drafts) in its own folder, as plain text. When you say yes in the chat, your normal assistant takes over, with its own tools and the approvals you have set.
 
-As with any agent that reads the web and private data, a malicious page could try to steer a run. Read-only tools and the limit on lookups keep the damage small, but do not make it impossible. After reading mail or a calendar, a run is [limited further](mail-and-calendar.md#mail-from-strangers).
+As with any agent that reads the web and private data, a malicious page could try to steer a run. Read-only tools and the limit on lookups keep the damage small, but do not make it impossible. A draft is the one thing from a run that your assistant may act on, so read the line after 👍 before you agree. After reading mail or a calendar, a run is [limited further](mail-and-calendar.md#mail-from-strangers).
 
 ## Everything it touches
 
@@ -33,11 +33,12 @@ As with any agent that reads the web and private data, a malicious page could tr
 - runs `hermes cron run` for `hermes afterthought now` in a terminal
 - with `gmail` or `google_calendar` on, runs `gwscli` with four fixed read commands, once an hour for the mail count, without Hermes' keys and with its telemetry off
 - with a phone that shares them, asks the Hermes mobile app for the next days of calendar and reminders
+- writes drafts to `~/.hermes/plugin-data/afterthought/drafts/`, and sends them to the chat that gets the notes. `draft_attach: false` keeps them at home
 - creates two cron jobs and two small scripts in `~/.hermes/scripts/`, both removed by `afterthought remove`
 
 ## What it keeps
 
-Everything it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, open points, notes with your reactions, how many mails of a sender went unopened, and a short summary of each run. A reaction found in a chat includes up to 200 characters of what you wrote there. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
+Drafts are deleted after 30 days. Everything else it remembers is in one file, `~/.hermes/plugin-data/afterthought/data.db`: threads, open points, your rules, notes with your reactions, how many mails of a sender went unopened, and a short summary of each run. A reaction found in a chat includes up to 200 characters of what you wrote there. The texts a run has read are stored there until it ends, for the source check. A run that dies leaves them there until a later run finishes, a day or more afterwards.
 
 A note about a mail stays in that file, and when you talk about it, in that chat. If a memory plugin stores your chats, it is there too. Google's [terms for AI tools](https://workspace.google.com/terms/ai-tools), in force from February 2027, limit how long such data may be kept, and want it deleted once you disconnect.
 
@@ -61,6 +62,7 @@ The runs with open points happen once a day at most, and only with Hindsight. `l
 On top of that:
 
 - The source check takes 2,000 to 5,000 input tokens per note, and mostly 400 to 3,000 output tokens (9,000 at worst).
+- A draft adds what the run writes, up to 12,000 characters, and makes the check of its note longer.
 - With Hindsight, the look ahead and the idea run each ask your server one long question, which runs on that server's own model. One look ahead used 167,000 input tokens there.
 - Mail adds runs. In one inbox with about seven mails a day, half of them newsletters, it came to four or five extra runs on a normal day. Since 0.7 a sender whose last three mails no run opened starts none.
 - Something you asked it to watch outside GitHub adds a run a day until it has happened.

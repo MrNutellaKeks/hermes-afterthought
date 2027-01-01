@@ -18,7 +18,9 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 | `gate.py` | plain code that decides when to think, what may be said and when to send it. No model, no network |
 | `brief.py` | what a run gets to read, and its instructions |
 | `tools.py` | the tools of a run, and the hook that blocks everything else |
-| `check.py` | the source check |
+| `check.py` | the second look at a note: source, draft and rules in one small call |
+| `drafts.py` | work done ahead, as files |
+| `rules.py` | what the user laid down for every note |
 | `points.py` | open points: splits an answer into them, and checks what a run says about each |
 | `watch.py` | what the user asked to be told, and notes they put off |
 | `failures.py` | failed cron jobs and checks, found without a model |
@@ -26,12 +28,13 @@ The tests never touch the machine they run on: they use a temporary home, a stan
 | `chats.py` | reads one `state.db` |
 | `profiles.py` | the same for all profiles, and the names they carry |
 | `hindsight.py`, `github.py`, `google.py`, `mail.py` | one file per service |
-| `store.py` | the database: threads, notes, runs |
+| `store.py` | the database: threads, notes, rules, runs |
 | `commands.py`, `jobs.py` | `/afterthought`, and the cron jobs it creates |
 
 ## Rules the code follows
 
-- **A run only reads.** New tools need to be read-only by construction, not by instruction.
+- **A run only reads.** New tools need to be read-only by construction, not by instruction. The one thing it writes is text in the drafts folder of this plugin.
+- **A rule of the user only takes away.** Nothing may read a limit or a permission from one.
 - **Code decides, the model proposes.** If a rule can be checked in code, it goes into `gate.py`, not into the prompt.
 - **A service that is down never stops a run.** Its trouble is stored and shown by `/afterthought`.
 - **Every source has a ref** (`chat:<id>`, `mail:<id>`, `github:<repo>`, a URL). A note must name one that was read in the same run. From another profile it carries the name: `chat:work/<id>`.

@@ -3,5 +3,5 @@
 JOB_THINK = "afterthought-think"
 JOB_SPEAK = "afterthought-speak"
 PLUGIN = "afterthought"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 MOBILE_PLUGIN = "hermes-mobile-app-connector"

@@ -1,8 +1,8 @@
 name: afterthought
-version: 0.7.0
+version: 0.8.0
 manifest_version: 2
 api_version: 1
-description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and writes to you first only when a note passes its checks. Read-only by construction."
+description: "Proactive notes between conversations. Reads finished chats and Hindsight memory, follows up on open threads, researches an idea a day, and prepares the work, and writes to you first only when a note passes its checks. Carries nothing out by itself."
 author: MrNutellaKeks
 license: MIT
 homepage: https://github.com/MrNutellaKeks/hermes-afterthought
@@ -17,8 +17,10 @@ provides_tools:
   - afterthought_thread
   - afterthought_note
   - afterthought_done
+  - afterthought_draft
   - afterthought_reply
   - afterthought_watch
+  - afterthought_rule
 provides_hooks:
   - pre_tool_call
   - post_tool_call
@@ -58,6 +60,11 @@ config_schema:
   idea_angles: {type: list, default: [], label: "Ideas: your own starting points", description: "A list of sentences, used in turn. Empty uses the built-in seven."}
   look_ahead: {type: bool, default: true, label: "Look ahead: ask Hindsight once a day", description: "One long question about the next days."}
   look_ahead_days: {type: int, default: 3, label: "Look ahead: days", description: "For Hindsight and for the calendars."}
+  drafts: {type: bool, default: true, label: "Drafts: do the work ahead", description: "A note that offers to write or set up something brings it along, finished. Nothing is carried out before your yes."}
+  drafts_per_run: {type: int, default: 2, label: "Drafts: in one run"}
+  draft_chars: {type: int, default: 12000, label: "Drafts: longest length", description: "Characters, 1000 to 50000."}
+  draft_attach: {type: bool, default: true, label: "Drafts: attach the file to the note", description: "Off: the note names the draft, and you ask to see it."}
+  draft_days: {type: int, default: 30, label: "Drafts: days until the file is deleted"}
   watch_hours: {type: int, default: 24, label: "Watching: hours between two looks", description: "For things you asked it to watch. What is on GitHub is checked every half hour for free."}
   watch_days: {type: int, default: 30, label: "Watching: days until it gives up", description: "It tells you when it does."}
   failed_jobs: {type: bool, default: true, label: "Failures: look into failed cron jobs", description: "Finds the cause of a failed job and writes when it matters."}

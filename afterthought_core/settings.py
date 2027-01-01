@@ -104,6 +104,12 @@ class Settings:
     # look ahead
     look_ahead: bool = True
     look_ahead_days: int = _number(3, 1, 14)
+    # drafts
+    drafts: bool = True
+    drafts_per_run: int = _number(2, 0, 10)
+    draft_chars: int = _number(12000, 1000, 50000)
+    draft_attach: bool = True
+    draft_days: int = _number(30, 1, 365)
     # watching
     watch_hours: int = _number(24, 1, 720)
     watch_days: int = _number(30, 1, 365)

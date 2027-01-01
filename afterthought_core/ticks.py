@@ -7,7 +7,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import JOB_SPEAK, failures, gate, mail, profiles, settings, watch
+from . import JOB_SPEAK, drafts, failures, gate, mail, profiles, settings, watch
 from .store import Store
 
 
@@ -39,8 +39,10 @@ def think(home: Path) -> None:
 
 
 def _look_around(store: Store, home: Path, cfg: settings.Settings, now: float) -> None:
-    """What a run may have to know about: changes in what the user waits for, and what broke. Trouble here stops nothing."""
-    for look in (lambda: watch.poll(store, cfg, now), lambda: failures.check(store, home, cfg, now)):
+    """What a run may have to know about: changes in what the user waits for, and what broke. Also puts old drafts away.
+
+    Trouble here stops nothing."""
+    for look in (lambda: watch.poll(store, cfg, now), lambda: failures.check(store, home, cfg, now), lambda: drafts.clean(store, cfg, home, now)):
         try:
             look()
         except Exception:
@@ -67,7 +69,9 @@ def _next_text(home: Path, now: float) -> str:
         return ""
     # Marked before it is printed: a crash in between loses one note, the other order could repeat it forever.
     store.write("UPDATE notes SET state='sent', sent_at=? WHERE id=?", now, note["id"])
-    return gate.render(note, label(note["source"], cfg, home))
+    draft = drafts.get(store, note["draft_id"])
+    file = drafts.for_sending(home, draft) if draft and cfg.draft_attach else ""
+    return gate.render(note, label(note["source"], cfg, home), draft, file)
 
 
 def _requeue_undelivered(store: Store, home: Path, now: float) -> None:
@@ -80,9 +84,14 @@ def _requeue_undelivered(store: Store, home: Path, now: float) -> None:
     except (OSError, ValueError):
         return
     jobs = jobs.get("jobs", []) if isinstance(jobs, dict) else jobs
-    if any(j.get("name") == JOB_SPEAK and j.get("last_delivery_error") for j in jobs):
+    if any(j.get("name") == JOB_SPEAK and _lost(j.get("last_delivery_error")) for j in jobs):
         store.set("retried", (store.get("retried", []) + [last["id"]])[-50:])
         store.write("UPDATE notes SET state='queued', sent_at=NULL WHERE id=?", last["id"])
+
+
+def _lost(error: str | None) -> bool:
+    """Whether the message itself did not arrive. When only the attachment is missing, a second try would repeat the text."""
+    return any("media" not in part for part in str(error).split(";")) if error else False
 
 
 def label(source: str, cfg: settings.Settings, home: Path) -> str:

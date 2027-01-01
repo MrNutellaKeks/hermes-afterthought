@@ -26,9 +26,13 @@ Nobody had asked. It had read the chat about the migration, opened the health pa
 
 **Has one idea a day.** It takes something you own, build or once wished for, researches it, and suggests one concrete step. Every idea starts from another angle.
 
+**Does the work ahead.** Where a note would end with "I could write that for you", it is already written: the config, the reply, the comparison, the list of steps. The draft comes attached, with one line that says what happens if you agree. Nothing is carried out before you do.
+
 **Lets nothing drop.** With [Hindsight](https://hindsight.ai) connected, it asks once a day what is coming up and what is still open. Every point gets an answer: it is followed, or looked up and found done, or dropped with a reason you can read. Something that has been waiting for you alone for days gets one reminder, and another only if you answer "later".
 
 **Checks itself.** Code makes sure that weekdays fit their dates. Then a second model call compares the note with the source it names. If the source says something else, or if something old is presented as new, the note is held back.
+
+**Remembers your rules.** Tell your assistant once "concerts only within 100 km" or "nothing about work on weekends". It holds for every later note, and a second model call checks each note against it. Rules can only hold notes back, never allow more.
 
 **Stays quiet otherwise.** Most runs end without a note, and it never writes about its own health.
 
@@ -68,7 +72,9 @@ Answer a note as you would answer a person. The assistant has the note in its co
 | `/afterthought settings` | what you changed, and what does not fit |
 | `/afterthought off`, `on` | pause, resume. `off 2h`, `off 3d`, `off today` and `off 2026-12-28` end by themselves |
 | `/afterthought mute <topic>` | no notes about this |
-| `/afterthought 12 stop` | react to note 12: `used`, `known`, `outdated`, `stop`, or `later`, `later 3d` |
+| `/afterthought rules`, `rule <text>`, `unrule 2` | what holds for every note |
+| `/afterthought drafts`, `draft 3` | the work it has prepared, and one of them in full |
+| `/afterthought 12 stop` | react to note 12: `used`, `known`, `outdated`, `no`, `stop`, or `later`, `later 3d` |
 | `/afterthought drop 5` | stop keeping an eye on thread 5 |
 
 ![The answer to /afterthought why lists the last runs, the ideas they dropped, and a note that was held back because its source was too old.](docs/why.png)
@@ -92,7 +98,7 @@ Answer a note as you would answer a person. The assistant has the note in its co
 
 - **Two cron jobs.** One checks every 30 minutes whether there is anything to do, without a model and at no cost. If there is, a model run reads, looks things up and may offer a note. The other job sends it at a fitting time.
 - **Limits.** Three notes a day, 90 minutes apart, nothing from 22:00 to 08:00, twelve runs a day. Set `level` to `quiet` or `active` for less or more, or [change each one](docs/settings.md).
-- **Read-only.** A run can search, read and look things up. Every other tool is blocked, including those of your MCP servers. It offers to do things, and you say yes in the chat.
+- **Hands off.** A run can search, read and look things up, and write drafts into its own folder. Every other tool is blocked, including those of your MCP servers. Your yes in the chat hands the draft to your normal assistant, with the approvals you have set there.
 - **Your data.** Parts of your chats go to the model your cron jobs use, after Hermes' secret redaction. The same goes for mail and calendar, if you connect them. It runs `gh` and `gwscli` with fixed read commands, asks your Hindsight server, and keeps its notes in one local file. No telemetry. [Details](docs/privacy-and-cost.md).
 - **Cost.** A quiet run reads 30,000 to 100,000 tokens, an idea several hundred thousand, most of them cached. `idea_hour: -1` saves the most. [Figures](docs/privacy-and-cost.md#cost).
 

@@ -97,7 +97,7 @@ def overlap(a: str, b: str) -> float:
 
 
 @dataclass
-class Draft:
+class Offer:
     kind: str
     text: str
     why_now: str
@@ -107,6 +107,7 @@ class Draft:
     asked: bool = False  # the user asked to be told this, see watch.py
     again: bool = False  # and has read it before: they put the note off
     despite: str = ""  # why an idea that was dropped before is worth it now
+    draft_id: int | None = None  # the work that goes with it, see drafts.py
 
 
 def dropped_ideas(store: Store, cfg: Settings, now: float) -> list[dict[str, Any]]:
@@ -115,9 +116,9 @@ def dropped_ideas(store: Store, cfg: Settings, now: float) -> list[dict[str, Any
     return [{"date": cfg.day(r["started"]), "idea": str(c)} for r in runs for c in json.loads(r["considered"])]
 
 
-def _dropped_before(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
+def _dropped_before(store: Store, cfg: Settings, offer: Offer, now: float) -> str:
     for old in dropped_ideas(store, cfg, now):
-        said = f"{draft.topic} {draft.text}"
+        said = f"{offer.topic} {offer.text}"
         # The idea stands before its reason, but nobody knows which dash or colon parts them. So every beginning is tried.
         ends = [m.start() for m in re.finditer(r"\s[—–-]\s|:\s|$", old["idea"])]
         names = [n for end in ends if len(words(n := old["idea"][:end]) & words(said)) >= SAME_IDEA]
@@ -129,65 +130,67 @@ def _dropped_before(store: Store, cfg: Settings, draft: Draft, now: float) -> st
     return ""
 
 
-def objection(store: Store, cfg: Settings, draft: Draft, evidence: set[str], now: float) -> str | None:
+def objection(store: Store, cfg: Settings, offer: Offer, evidence: set[str], now: float) -> str | None:
     """Why this note is held back, or None when it may be queued."""
-    if draft.kind not in KINDS:
+    if offer.kind not in KINDS:
         return f"unknown kind, use one of {', '.join(KINDS)}"
-    if draft.kind not in cfg.note_kinds and not draft.asked:
-        return f"the user turned off notes of the kind {draft.kind}. Do not offer it as another kind"
-    if not NOTE_MIN <= len(draft.text) <= cfg.note_length:
-        return f"the text needs {NOTE_MIN} to {cfg.note_length} characters, this has {len(draft.text)}"
-    if len(draft.why_now) < 10:
+    if offer.kind not in cfg.note_kinds and not offer.asked:
+        return f"the user turned off notes of the kind {offer.kind}. Do not offer it as another kind"
+    if not NOTE_MIN <= len(offer.text) <= cfg.note_length:
+        return f"the text needs {NOTE_MIN} to {cfg.note_length} characters, this has {len(offer.text)}"
+    if offer.kind == "prepared" and cfg.drafts and not offer.draft_id:
+        return "prepared means that the work lies ready. Write it with afterthought_draft first and pass its draft_id, or use another kind"
+    if len(offer.why_now) < 10:
         return "why_now is missing: say what makes this worth reading today"
-    if not draft.topic.strip():
+    if not offer.topic.strip():
         return "topic is missing"
-    if draft.source not in evidence:
+    if offer.source not in evidence:
         return (
             "the source was not read in this run. Use a URL you opened, or a ref from afterthought_begin, "
             "afterthought_memory or afterthought_github, exactly as it was given"
         )
-    if slip := moments.wrong_weekday(draft.text, cfg.local(now).date()):
+    if slip := moments.wrong_weekday(offer.text, cfg.local(now).date()):
         return f"{slip}. Look up which of the two is right"
-    if draft.kind == "reminder" and not draft.asked and (reason := _no_reminder(store, cfg, draft, now)):
+    if offer.kind == "reminder" and not offer.asked and (reason := _no_reminder(store, cfg, offer, now)):
         return reason
-    if draft.asked:
-        return _said_already(store, cfg, draft, now)
-    if draft.kind == "idea" and len(draft.despite) < 10 and (reason := _dropped_before(store, cfg, draft, now)):
+    if offer.asked:
+        return _said_already(store, cfg, offer, now)
+    if offer.kind == "idea" and len(offer.despite) < 10 and (reason := _dropped_before(store, cfg, offer, now)):
         return reason
     muted = store.get("muted", [])
-    haystack = f"{draft.topic} {draft.text}".lower()
+    haystack = f"{offer.topic} {offer.text}".lower()
     if hit := next((m for m in muted if m.lower() in haystack), None):
         return f"the user muted '{hit}'"
-    topic = draft.topic.strip().lower()
+    topic = offer.topic.strip().lower()
     if any(n["topic"].strip().lower() == topic for n in store.rows("SELECT topic FROM notes WHERE verdict='stop'")):
-        return f"the user does not want notes about '{draft.topic.strip()}'"
+        return f"the user does not want notes about '{offer.topic.strip()}'"
     earlier = store.notes(now - cfg.repeat_days * 86400, ("queued", "sent", "expired"))
     if len([n for n in earlier if n["state"] == "queued"]) >= cfg.waiting_notes:
         return "enough notes are waiting already"
     for note in earlier:
-        if overlap(note["text"], draft.text) >= REPEAT_OVERLAP:
+        if overlap(note["text"], offer.text) >= REPEAT_OVERLAP:
             return f"already said in note #{note['id']}"
         same_topic = note["topic"].strip().lower() == topic
-        if same_topic and draft.kind == "idea" and note["kind"] == "idea":
+        if same_topic and offer.kind == "idea" and note["kind"] == "idea":
             return f"there already was an idea about '{note['topic']}' (#{note['id']})"
-        if draft.thread_id and note["thread_id"] == draft.thread_id and now - note["created"] < cfg.thread_gap_hours * 3600:
+        if offer.thread_id and note["thread_id"] == offer.thread_id and now - note["created"] < cfg.thread_gap_hours * 3600:
             return f"this thread was already mentioned in note #{note['id']} less than {cfg.thread_gap_hours} hours ago"
     return None
 
 
-def _said_already(store: Store, cfg: Settings, draft: Draft, now: float) -> str | None:
+def _said_already(store: Store, cfg: Settings, offer: Offer, now: float) -> str | None:
     """What the user asked for passes the limits meant for uninvited notes. It is only not said twice."""
-    said = [] if draft.again else [n for n in store.notes(now - cfg.repeat_days * 86400) if n["asked"]]
-    twice = next((n for n in said if overlap(n["text"], draft.text) >= REPEAT_OVERLAP and n["thread_id"] == draft.thread_id), None)
+    said = [] if offer.again else [n for n in store.notes(now - cfg.repeat_days * 86400) if n["asked"]]
+    twice = next((n for n in said if overlap(n["text"], offer.text) >= REPEAT_OVERLAP and n["thread_id"] == offer.thread_id), None)
     return f"already said in note #{twice['id']}" if twice else None
 
 
-def _no_reminder(store: Store, cfg: Settings, draft: Draft, now: float) -> str:
+def _no_reminder(store: Store, cfg: Settings, offer: Offer, now: float) -> str:
     """A reminder has no news, so there is one per thread, and few in a day."""
-    if store.one("SELECT id FROM threads WHERE id=? AND state='open'", draft.thread_id) is None:
+    if store.one("SELECT id FROM threads WHERE id=? AND state='open'", offer.thread_id) is None:
         return "a reminder needs the thread_id of an open thread, so that it happens only once. Open the thread first"
     earlier = [n for n in store.notes(0) if n["kind"] == "reminder"]
-    if again := next((n for n in earlier if n["thread_id"] == draft.thread_id), None):
+    if again := next((n for n in earlier if n["thread_id"] == offer.thread_id), None):
         return f"the user was reminded of this before (#{again['id']}), and once is enough. Only news is worth another note"
     if len([n for n in earlier if cfg.day(n["created"]) == cfg.day(now)]) >= cfg.reminders_per_day:
         return "no more reminders today. Set check_at of the thread to tomorrow, so that a later run can offer it"
@@ -211,7 +214,8 @@ def next_note(store: Store, cfg: Settings, now: float, last_active: float) -> di
     store.write("UPDATE notes SET state='expired' WHERE state='queued' AND expires_at IS NOT NULL AND expires_at<?", now)
     if not awake(store, cfg, now):
         return None
-    queued = store.rows("SELECT * FROM notes WHERE state='queued'")
+    today = cfg.local(now).weekday()
+    queued = [n for n in store.rows("SELECT * FROM notes WHERE state='queued'") if today not in json.loads(n["not_on"] or "[]")]
     if not queued:
         return None
     if asked := [n for n in queued if n["asked"]]:  # they wait for it, so it goes first and no limit applies
@@ -235,5 +239,7 @@ def _room(store: Store, cfg: Settings, now: float) -> bool:
     return len(today) - extra_ideas < daily_limit(store, cfg, now) and not (sent and not _passed(now, sent[0]["sent_at"], cfg.gap_minutes))
 
 
-def render(note: dict[str, Any], label: str) -> str:
-    return f"💭 {note['text']}\n\n#{note['id']} · {label}"
+def render(note: dict[str, Any], label: str, draft: dict[str, Any] | None = None, file: str = "") -> str:
+    """The message. Signs instead of words, because the plugin does not know the user's language."""
+    ready = f"👍 {draft['on_yes']}\n📎 {draft['title']}\n\n" if draft else ""
+    return f"💭 {note['text']}\n\n{ready}#{note['id']} · {label}" + (f"\nMEDIA:{file}" if file else "")

@@ -30,6 +30,8 @@ For everything else, a few settings go a long way:
 |---|---|
 | fewer notes | `level: quiet`, or take kinds out of `note_kinds` |
 | no notes at night or in the morning | `quiet_start`, `quiet_end` |
+| no concerts far away, nothing about work on weekends | tell your assistant, or `/afterthought rule <text>`. [Rules](how-it-works.md#your-rules) are not settings |
+| notes without prepared work | `drafts: false` |
 | no reminders about things I left lying | `reminders_per_day: 0` |
 | nothing about failed jobs or checks | `failed_jobs: false`, `failed_pulls: false` |
 | to sleep in on Saturday and Sunday | `weekend_quiet_end: "10:00"` |
@@ -95,6 +97,18 @@ The defaults in these tables are the ones of `normal`.
 |---|---|---|---|
 | `look_ahead` | true | | ask Hindsight once a day what is coming up |
 | `look_ahead_days` | 3 | 1 to 14 | for that question and for the calendars |
+
+## Drafts
+
+The [work it does ahead](how-it-works.md#drafts).
+
+| Setting | Default | Range | |
+|---|---|---|---|
+| `drafts` | true | | write what a note would otherwise only offer. Off: it offers |
+| `drafts_per_run` | 2 | 0 to 10 | how many a run may write |
+| `draft_chars` | 12000 | 1000 to 50000 | longest draft, in characters |
+| `draft_attach` | true | | send the file along with the note. Off: the note names the draft, and you ask to see it |
+| `draft_days` | 30 | 1 to 365 | after this many days the file is deleted, unless its note is still to come |
 
 ## Watching
 
