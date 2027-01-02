@@ -72,7 +72,7 @@ There were 5 to 12 runs a day, mostly seven. To get a price, multiply with what 
 
 Not in this table:
 
-- The source check takes 2,000 to 5,000 input tokens per note, and mostly 400 to 3,000 output tokens. With a long draft it can be 10,000 of each, and more on a bad day.
+- The source check takes 2,000 to 5,000 input tokens per note, and mostly 400 to 3,000 output tokens. With a long draft it can be 10,000 of each, and more on a bad day. Setup makes one more small one to see whether it works.
 - Drafts came with 0.8. A run writes up to 12,000 characters for one.
 - With Hindsight, the look ahead and the idea run each ask your server one long question, which runs on that server's own model. One look ahead used 167,000 input tokens there.
 - Something you asked it to watch outside GitHub adds a run a day until it has happened.

@@ -168,7 +168,7 @@ That proves a source was read, not that the note got it right. On its second day
 | What in the draft is presented as known, although no text shows it? | code looks for it in everything the run has read. If it is nowhere, the run has to correct it or mark it with ❓ |
 | Which of your rules does the note go against? | held back, or kept until the days of the rule are over |
 
-The run gets the reason and may correct the note. After three failed notes it sends no more, and a draft has three tries of its own. If the check itself cannot run or gives no usable answer, the note is held back instead of going out unchecked. `/afterthought` shows the error. A later successful check can still queue a note, and a requested watch stays open until a note is queued.
+The run gets the reason and may correct the note. After three failed notes it sends no more, and a draft has three tries of its own. If the check itself cannot run or gives no usable answer, the note is held back instead of going out unchecked, and after three of those the run stops trying. `/afterthought` shows the error. The next run tries again, and something you asked to be told stays open until its note is queued. Setup tries the check once and tells you if it does not work with your model.
 
 A long source is cut for this check. Code makes sure that the passages with the dates and times of the note are in it, whatever way they are written there: "3 pm" is found as "15:00" or "15 Uhr". Names of days and months are understood in English and German, dates like 2026-12-26 and 26.12. in every language.
 

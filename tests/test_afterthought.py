@@ -947,6 +947,20 @@ class RunTest(RunBase):
         self.assertTrue(self.offer()["queued"], "a recovered checker can queue a verified note")
         self.assertEqual(self.store.get("check_error"), "")
 
+    def test_a_run_stops_asking_a_check_that_does_not_answer(self):
+        self.call("begin")
+        self.answer = TimeoutError("no answer")
+        held = [self.offer()["held_back_because"] for _ in range(UTC.failed_checks + 2)]
+        self.assertEqual(len(self.asked), UTC.failed_checks)
+        self.assertIn("not verified", held[0])
+        self.assertIn("sends no more", held[-1])
+        self.finish()
+        self.job = types.SimpleNamespace(job_name=JOB_THINK, execution_id="e2")
+        self.call("begin")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.tools.add_evidence({"chat:a": "user: the new key is not in the backup script"})
+        self.assertTrue(self.offer()["queued"], "the next run starts afresh")
+
     def test_an_unusable_check_answer_holds_the_note_back(self):
         self.call("begin")
         self.answer = {"wrong_fact": ""}  # incomplete structured reply
@@ -1418,7 +1432,15 @@ class CronTest(Base):
     def setUp(self):
         super().setUp()
         self.jobs: list[dict] = []
-        self.ctx = types.SimpleNamespace(dispatch_tool=self.dispatch, has_plugin=lambda name: False)
+        self.checks, self.answer = 0, {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.ctx = types.SimpleNamespace(
+            dispatch_tool=self.dispatch, has_plugin=lambda name: False, llm=types.SimpleNamespace(complete_structured=self.model))
+
+    def model(self, **_):
+        self.checks += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return types.SimpleNamespace(parsed=self.answer, usage=None)
 
     def dispatch(self, tool, args):
         self.assertEqual(tool, "cronjob_manage")
@@ -1460,7 +1482,24 @@ class CronTest(Base):
             self.store.set("memory_error", "HTTP 524")
             self.assertIn("got no answer: HTTP 524", commands.run([]))
         self.store.set("check_error", "no credits")
-        self.assertIn("no credits. New notes requiring a check are held back", commands.run([]))
+        self.assertIn("no credits. New notes are held back", commands.run([]))
+        with mock.patch("afterthought_core.settings.load", lambda home=None: Settings(fact_check=False)):
+            self.assertNotIn("no credits", commands.run([]), "nothing is checked any more")
+            rules.add(self.store, "No concerts", [], NOON)
+            self.assertIn("no credits", commands.run([]), "rules need the same check")
+
+    def test_setup_tries_the_check(self):
+        commands = Commands(self.ctx)
+        self.answer = RuntimeError("no credits.")
+        self.assertIn("no credits. New notes are held back", commands.run(["setup", "telegram:1"]))
+        self.assertIn("no credits", commands.run([]))
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "It opens at 10."}  # a verdict is all it takes
+        self.assertNotIn("held back", commands.run(["setup", "telegram:1"]))
+        self.assertNotIn("no credits", commands.run([]))
+        self.assertEqual(self.checks, 2)
+        with mock.patch("afterthought_core.settings.load", lambda home=None: Settings(fact_check=False)):
+            commands.run(["setup", "telegram:1"])
+        self.assertEqual(self.checks, 2, "nothing to try when nothing is checked")
 
     def test_settings_are_shown_with_what_does_not_fit(self):
         commands, raw = Commands(self.ctx), {}

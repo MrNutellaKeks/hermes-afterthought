@@ -8,7 +8,7 @@ import time
 from datetime import date
 from typing import Any
 
-from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, drafts, gate, google, jobs, profiles, rules, settings, watch
+from . import JOB_SPEAK, JOB_THINK, MOBILE_PLUGIN, check, drafts, gate, google, jobs, profiles, rules, settings, watch
 from .hindsight import Hindsight
 from .store import VERDICTS, Store
 
@@ -32,6 +32,14 @@ HELP = """/afterthought             what it is doing
 
 
 DOCS = "https://github.com/MrNutellaKeks/hermes-afterthought/blob/main/docs"
+
+
+def _unchecked(trouble: str) -> str:
+    return (
+        f"The last check of a note against its source and your rules did not work: {trouble.rstrip('.')}. "
+        "New notes are held back while that is so. If it stays, give the check another model: "
+        "hermes model, Configure auxiliary models, Afterthought source check."
+    )
 
 
 def _memory(store: Store, cfg: settings.Settings) -> str:
@@ -139,10 +147,12 @@ class Commands:
         store.set("has_memory", bool(Hindsight.every(cfg)))
         store.set("schedules", [cfg.think_schedule, cfg.speak_schedule])
         store.set("paused", False)
+        trouble = check.trial(self.ctx, cfg.local(time.time()).date()) if cfg.fact_check or rules.every(store) else ""
+        store.set("check_error", trouble)
         return (
             f"Set up. Notes go to {deliver}, at most {cfg.notes_per_day} a day. "
             f"Quiet hours: {cfg.quiet_hours()}. See /afterthought why for what it thinks about.\n"
-            + "\n".join([_memory(store, cfg), *_other_profiles(cfg)])
+            + "\n".join([_memory(store, cfg), *_other_profiles(cfg), *([_unchecked(trouble)] if trouble else [])])
         )
 
     def _do_status(self, rest: list[str], here: str) -> str:
@@ -173,10 +183,10 @@ class Commands:
             lines.append(f"Calendar and reminders on the phone: {self._agenda(store)}")
         failed = [n for n in (JOB_THINK, JOB_SPEAK) if found[n].get("last_status") not in (None, "ok")]
         lines += [f"The last {name} run failed, see: hermes cron runs" for name in failed]
-        if store.get("check_error"):
-            lines.append(f"The last source or rule check did not work: {store.get('check_error')}. "
-                         "New notes requiring a check are held back when it fails.")
-        if laid_down := rules.every(store):
+        laid_down = rules.every(store)
+        if store.get("check_error") and (cfg.fact_check or laid_down):
+            lines.append(_unchecked(store.get("check_error")))
+        if laid_down:
             lines.append(f"Rules: {len(laid_down)}, see /afterthought rules.")
         if store.get("muted"):
             lines.append(f"Muted: {', '.join(store.get('muted'))}")

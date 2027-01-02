@@ -572,6 +572,9 @@ class Tools:
                 return missing, []
         elif not laid_down:
             return "", []
+        unchecked = [n for n in store.rows("SELECT held_reason FROM notes WHERE run_id=?", run_id) if n["held_reason"].startswith(gate.UNCHECKED)]
+        if len(unchecked) >= cfg.failed_checks:
+            return f"{gate.UNCHECKED} several times, so this run sends no more", []
         try:
             seen = check.look(
                 self.ctx, offer.text, offer.source, text, store.other_texts(run_id, offer.source), cfg.local(now).date(),
@@ -580,7 +583,7 @@ class Tools:
             )
         except check.CheckFailed as exc:
             store.set("check_error", str(exc))
-            return "the source check could not run, so this note was not verified", []
+            return f"{gate.UNCHECKED}, so this note was not verified", []
         store.set("check_error", "")
         reason, not_on = rules.outcome(store, seen.broken)
         return reason or (f"{gate.UNSUPPORTED}: {seen.wrong.rstrip('.')}" if seen.wrong else ""), not_on

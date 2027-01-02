@@ -111,6 +111,15 @@ def look(
     return Look(wrong, [n for n in answer.get("broken_rules", []) if n in {r["rule"] for r in rules or []}])
 
 
+def trial(ctx: Any, today: date) -> str:
+    """Why the check does not work here, or "". Setup asks, because without a verdict no note goes out."""
+    try:
+        look(ctx, "The library opens at 9 on Monday.", "https://library.example", "Opening hours: Monday 9 to 17.", [], today)
+    except CheckFailed as exc:
+        return str(exc)
+    return ""
+
+
 def _nowhere(piece: str, draft: str, read: list[str]) -> bool:
     """Whether a piece of the draft has a word that stands in none of the texts."""
     words = {w.strip(".:!?*<>[]{}") for w in re.findall(r"[^\s\"'`„“”«»(),;=]+", piece.lower())} - {""}
