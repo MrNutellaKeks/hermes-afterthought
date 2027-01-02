@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -98,11 +98,7 @@ def run_now(ctx: Any, *, terminal: bool = False) -> None:
         from hermes_cli.chat_launch import hermes_command
 
         command = hermes_command(["cron", "run", job["job_id"]])
-        # Docker installs keep the launcher at /opt/hermes/bin/hermes, not <root>/.hermes/bin/hermes;
-        # fall back to the hermes executable on PATH (local fix 02/01/2027).
-        if not os.path.exists(command[0]):
-            import shutil
-
+        if not Path(command[0]).exists():  # Docker: Hermes names <root>/.hermes/bin, the image has it in <root>/bin
             command[0] = shutil.which("hermes") or command[0]
         subprocess.run(command, check=False)
     else:
