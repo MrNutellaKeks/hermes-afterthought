@@ -1435,6 +1435,25 @@ class CronTest(Base):
         self.assertEqual([j["name"] for j in self.jobs], ["someone else's"])
         self.assertEqual(list((self.home / "scripts").iterdir()), [])
 
+    def started_by_now(self, launcher, on_path):
+        """What a terminal starts for "now" when Hermes names this launcher and the PATH has that one."""
+        Commands(self.ctx).run(["setup", "telegram:1"])
+        hermes = types.SimpleNamespace(hermes_command=lambda args: [launcher, *args])
+        with mock.patch.dict(sys.modules, {"hermes_cli": types.SimpleNamespace(chat_launch=hermes), "hermes_cli.chat_launch": hermes}), \
+                mock.patch("afterthought_core.jobs.shutil.which", lambda name: on_path), \
+                mock.patch("afterthought_core.jobs.subprocess.run") as started:
+            jobs.run_now(self.ctx, terminal=True)
+        return started.call_args.args[0]
+
+    def test_now_uses_the_hermes_on_the_path_when_its_launcher_is_missing(self):
+        missing = str(self.home / "opt" / ".hermes" / "bin" / "hermes")
+        self.assertEqual(self.started_by_now(missing, "/opt/hermes/bin/hermes")[:3], ["/opt/hermes/bin/hermes", "cron", "run"])
+
+    def test_now_keeps_the_launcher_hermes_names(self):
+        launcher = self.home / "hermes"
+        launcher.touch()
+        self.assertEqual(self.started_by_now(str(launcher), "/usr/bin/another-hermes")[0], str(launcher))
+
     def test_status_says_when_notes_go_out_unchecked(self):
         commands = Commands(self.ctx)
         commands.run(["setup", "telegram:1"])
