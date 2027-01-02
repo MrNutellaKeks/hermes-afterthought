@@ -18,6 +18,7 @@ NOTE_MIN = 20
 REPEAT_OVERLAP = 0.6
 SAME_IDEA = 3  # words two ideas have to share
 UNSUPPORTED = "the source does not back this up"
+UNCHECKED = "the check could not run"
 BY_CODE = 0  # the run_id of a note no model wrote, see failures.py
 REVIEW_HOLD = 14 * 3600  # long enough for the first run of the morning to look at an evening chat
 

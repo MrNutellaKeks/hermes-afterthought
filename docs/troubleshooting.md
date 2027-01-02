@@ -17,6 +17,7 @@ That can be normal, most runs end without one. Look at `/afterthought why`.
 - **It shows recent runs.** Then it works and found nothing worth an interruption.
 - **It shows no runs.** Check that `/afterthought` says *On*, that quiet hours do not cover the whole day, and that `runs_per_day` is not 0. Then run `hermes afterthought now` in a terminal: it says when no run began. Script errors are in `~/.hermes/plugin-data/afterthought/errors.log`.
 - **It shows notes that were held back.** The reason stands next to each.
+- **They were held back because *the check could not run*.** `/afterthought` shows the error. Often the account is empty or the model cannot give structured answers. Choose another one for the [source check](settings.md#which-model), then run setup once more, which tries it. `fact_check: false` sends notes unchecked, unless you have rules.
 - **It ends with *failed*, or `/afterthought` says the last run failed.** `hermes cron runs` has the reason. An empty model account is a common one.
 - **Only one a day arrives.** After five notes without a reaction it slows down. Doing what a note says counts as one, if you mention it in a chat. React to one, or change `ignored_notes`.
 - **You updated from 0.6.0 or older, and `~/.hermes/scripts` is a link to another folder.** The old scripts never found your chats ([#2](https://github.com/MrNutellaKeks/hermes-afterthought/issues/2)). Run setup once more, that writes them anew. The `plugin-data/afterthought` folder they left next to the linked one can go.

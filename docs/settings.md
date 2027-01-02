@@ -128,7 +128,7 @@ The [work it does ahead](daily-use.md#drafts).
 |---|---|---|---|
 | `fact_check` | true | | compare each note with its source, one small model call |
 | `news_days` | 30 | 1 to 365 | how old something may be and still be called new |
-| `failed_checks` | 3 | 1 to 20 | after this many failed notes a run sends no more |
+| `failed_checks` | 3 | 1 to 20 | after this many failed notes a run sends no more. The same number counts for a check that does not answer |
 
 ## Mail
 

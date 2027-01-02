@@ -933,11 +933,40 @@ class RunTest(RunBase):
         self.assertIn("sends no more", self.offer()["held_back_because"])
         self.assertEqual(len(self.asked), UTC.failed_checks)
 
-    def test_a_check_that_cannot_run_holds_nothing_back_but_shows(self):
+    def test_a_check_that_cannot_run_holds_the_note_back_and_shows(self):
         self.call("begin")
         self.answer = RuntimeError("no credits")
-        self.assertTrue(self.offer()["queued"])
+        held = self.offer()
+        self.assertFalse(held["queued"])
+        self.assertIn("not verified", held["held_back_because"])
         self.assertIn("no credits", self.store.get("check_error"))
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
+        self.assertEqual(self.store.notes(0, ("held",))[0]["held_reason"], held["held_back_because"])
+
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.offer()["queued"], "a recovered checker can queue a verified note")
+        self.assertEqual(self.store.get("check_error"), "")
+
+    def test_a_run_stops_asking_a_check_that_does_not_answer(self):
+        self.call("begin")
+        self.answer = TimeoutError("no answer")
+        held = [self.offer()["held_back_because"] for _ in range(UTC.failed_checks + 2)]
+        self.assertEqual(len(self.asked), UTC.failed_checks)
+        self.assertIn("not verified", held[0])
+        self.assertIn("sends no more", held[-1])
+        self.finish()
+        self.job = types.SimpleNamespace(job_name=JOB_THINK, execution_id="e2")
+        self.call("begin")
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.tools.add_evidence({"chat:a": "user: the new key is not in the backup script"})
+        self.assertTrue(self.offer()["queued"], "the next run starts afresh")
+
+    def test_an_unusable_check_answer_holds_the_note_back(self):
+        self.call("begin")
+        self.answer = {"wrong_fact": ""}  # incomplete structured reply
+        self.assertFalse(self.offer()["queued"])
+        self.assertIn("no usable answer", self.store.get("check_error"))
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
 
     def test_the_check_can_be_turned_off(self):
         self.call("begin")
@@ -1403,7 +1432,15 @@ class CronTest(Base):
     def setUp(self):
         super().setUp()
         self.jobs: list[dict] = []
-        self.ctx = types.SimpleNamespace(dispatch_tool=self.dispatch, has_plugin=lambda name: False)
+        self.checks, self.answer = 0, {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.ctx = types.SimpleNamespace(
+            dispatch_tool=self.dispatch, has_plugin=lambda name: False, llm=types.SimpleNamespace(complete_structured=self.model))
+
+    def model(self, **_):
+        self.checks += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return types.SimpleNamespace(parsed=self.answer, usage=None)
 
     def dispatch(self, tool, args):
         self.assertEqual(tool, "cronjob_manage")
@@ -1454,7 +1491,7 @@ class CronTest(Base):
         launcher.touch()
         self.assertEqual(self.started_by_now(str(launcher), "/usr/bin/another-hermes")[0], str(launcher))
 
-    def test_status_says_when_notes_go_out_unchecked(self):
+    def test_status_says_when_notes_require_a_working_check(self):
         commands = Commands(self.ctx)
         commands.run(["setup", "telegram:1"])
         self.assertIn("Hindsight: not set up", commands.run([]))
@@ -1464,7 +1501,24 @@ class CronTest(Base):
             self.store.set("memory_error", "HTTP 524")
             self.assertIn("got no answer: HTTP 524", commands.run([]))
         self.store.set("check_error", "no credits")
-        self.assertIn("was not checked: no credits", commands.run([]))
+        self.assertIn("no credits. New notes are held back", commands.run([]))
+        with mock.patch("afterthought_core.settings.load", lambda home=None: Settings(fact_check=False)):
+            self.assertNotIn("no credits", commands.run([]), "nothing is checked any more")
+            rules.add(self.store, "No concerts", [], NOON)
+            self.assertIn("no credits", commands.run([]), "rules need the same check")
+
+    def test_setup_tries_the_check(self):
+        commands = Commands(self.ctx)
+        self.answer = RuntimeError("no credits.")
+        self.assertIn("no credits. New notes are held back", commands.run(["setup", "telegram:1"]))
+        self.assertIn("no credits", commands.run([]))
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": "It opens at 10."}  # a verdict is all it takes
+        self.assertNotIn("held back", commands.run(["setup", "telegram:1"]))
+        self.assertNotIn("no credits", commands.run([]))
+        self.assertEqual(self.checks, 2)
+        with mock.patch("afterthought_core.settings.load", lambda home=None: Settings(fact_check=False)):
+            commands.run(["setup", "telegram:1"])
+        self.assertEqual(self.checks, 2, "nothing to try when nothing is checked")
 
     def test_settings_are_shown_with_what_does_not_fit(self):
         commands, raw = Commands(self.ctx), {}
@@ -1620,6 +1674,18 @@ class WatchTest(RunBase):
         self.assertEqual(self.thread()["state"], "open", "other news does not keep the promise")
         self.assertTrue(self.tell(source="github:me/app#4")["queued"])
         self.assertEqual((self.thread()["state"], self.thread()["outcome"]), ("closed", "told the user in #2"))
+
+    def test_unavailable_check_keeps_a_requested_watch_open(self):
+        self.promise()
+        self.call("begin")
+        self.tools.add_evidence({"github:me/app#4": "state: MERGED"})
+        self.answer = TimeoutError("checker timed out")
+        self.assertFalse(self.tell(source="github:me/app#4")["queued"])
+        self.assertEqual(self.thread()["state"], "open")
+        self.assertEqual(self.store.notes(0, ("queued",)), [])
+        self.answer = {"new_claim": "", "new_since": "", "wrong_fact": ""}
+        self.assertTrue(self.tell(source="github:me/app#4")["queued"])
+        self.assertEqual(self.thread()["state"], "closed")
 
     def test_a_note_taken_back_leaves_the_promise(self):
         self.promise()
@@ -1940,6 +2006,13 @@ class DraftTest(RunBase):
         self.assertEqual((agreed["recorded"], agreed["note"]["draft"]["text"]), ("used", "changed by the user"))
         self.assertIn("covers on_yes and nothing else", agreed["note"]["draft"]["how"])
         self.assertNotIn("anyone can write", agreed["note"]["draft"]["how"])
+
+    def test_unavailable_check_never_sends_a_draft(self):
+        self.write()
+        self.answer = TimeoutError("checker timed out")
+        self.assertFalse(self.ready()["queued"])
+        self.assertEqual(self.spoken(), "")
+        self.assertEqual(self.reply(), {"error": "there is no sent note #1"})
 
     def test_a_note_says_whether_there_is_something_to_prepare(self):
         self.assertIn("say whether this can be done ahead", self.offer(no_draft="")["error"])

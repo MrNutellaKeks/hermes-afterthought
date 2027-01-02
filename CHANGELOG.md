@@ -4,6 +4,7 @@ After an update, run `/afterthought setup` once more.
 
 ## Unreleased
 
+- A note whose check could not run is held back instead of going out unchecked. Setup now tries the check and tells you if it does not work with your model ([#3](https://github.com/MrNutellaKeks/hermes-afterthought/pull/3), thanks to @bruvv).
 - `hermes afterthought now` works in Docker, where Hermes names a launcher that is not there ([#4](https://github.com/MrNutellaKeks/hermes-afterthought/pull/4), thanks to @bramv101).
 
 ## 0.8.1 (1 January 2027)
